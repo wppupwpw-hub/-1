@@ -8,13 +8,18 @@ index.html, styles.css, sw.js, manifest.webmanifest   الواجهة (PWA)
 lib/validation.js     العتبات والتحقق (مشتركة بين الواجهة والخادم)
 lib/ble-parsers.js    بروتوكول BLE   (docs/BLE-PROTOCOL.md)
 lib/station.js        مصادقة، مزامنة Offline-First، BLE، تقرير، PDF
-api/                  health, auth/{login,refresh,logout}, patients, measurements, sync, reports/*
+api/                  health, auth/{signup,login,refresh,logout,forgot,reset}, patients, measurements, sync, reports/*
 supabase/schema.sql   الجداول + RLS + سجل التدقيق + حاوية التقارير الخاصة
-tests/                24 اختباراً (التحقق، BLE، المسارات، الواجهة على jsdom)
+tests/                32 اختباراً (التحقق، BLE، المسارات، الواجهة على jsdom)
 ```
 
 ## التشغيل
-1. Supabase: نفّذ `supabase/schema.sql` في SQL Editor. أنشئ حسابات الأطباء يدوياً من Authentication → Users (لا تسجيل ذاتي).
+1. Supabase: نفّذ `supabase/schema.sql` في SQL Editor، ثم اضبط Authentication:
+   - **URL Configuration**: Site URL = نطاق Vercel (رابط تأكيد البريد يعيد المستخدم إليه).
+   - **Sign In / Providers → Email**: أبقِ Confirm email مفعّلاً.
+   - **SMTP**: البريد الافتراضي محدود جداً (بضع رسائل في الساعة)؛ اربط مزوّد SMTP قبل التوزيع.
+   - قالب رسالة **Reset Password** في Authentication → Emails: اتركه يستعمل `{{ .ConfirmationURL }}` (يعيد المستخدم إلى Site URL).
+   - التسجيل ذاتي من التطبيق (`/api/auth/signup`). لحصره بأطباء بعينهم ضع `SIGNUP_CODE` ووزّع الرمز عليهم.
 2. انسخ `.env.example` إلى `.env` واملأه (أو ضع المتغيرات في Vercel). مفتاح `service_role` سري ولا يوضع في الواجهة.
 3. `npm install` ثم `npx vercel dev` محلياً أو `npx vercel --prod`.
 4. بعد تعديل أصناف Tailwind في `index.html` أو `lib/`: `npm run build:css` والتزم بـ `styles.css`.

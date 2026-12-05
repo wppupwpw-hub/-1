@@ -53,3 +53,44 @@ test('كل الردود no-store', async () => {
   await route({ GET: async (q, r) => r.status(200).json({}) }, { auth: false })({ method: 'GET', headers: {} }, res);
   assert.equal(res.headers['Cache-Control'], 'no-store');
 });
+
+import signup from '../api/auth/signup.js';
+const post = (body) => ({ method: 'POST', headers: {}, body });
+
+test('signup: بريد غير صالح أو كلمة مرور قصيرة => 400 قبل أي اتصال', async () => {
+  let res = mkRes(); await signup(post({ email: 'x', password: 'a-long-password-1' }), res);
+  assert.equal(res.code, 400); assert.equal(res.body.error, 'invalid_email');
+  res = mkRes(); await signup(post({ email: 'dr@x.dz', password: 'short' }), res);
+  assert.equal(res.code, 400); assert.equal(res.body.error, 'weak_password');
+});
+
+test('signup: عند ضبط SIGNUP_CODE يُرفض الرمز الخاطئ بـ 403', async () => {
+  process.env.SIGNUP_CODE = 'sesame';
+  process.env.SUPABASE_URL = 'http://127.0.0.1:1'; process.env.SUPABASE_SERVICE_ROLE_KEY = 'x'; // التدقيق يفشل بصمت (best-effort)
+  const orig = console.error; console.error = () => {};
+  const res = mkRes();
+  await signup(post({ email: 'dr@x.dz', password: 'a-long-password-1', invite_code: 'wrong' }), res);
+  console.error = orig; delete process.env.SIGNUP_CODE;
+  assert.equal(res.code, 403); assert.equal(res.body.error, 'invalid_invite');
+});
+
+import forgot from '../api/auth/forgot.js';
+import reset from '../api/auth/reset.js';
+const jwt = (amr) => `h.${Buffer.from(JSON.stringify({ amr })).toString('base64url')}.s`;
+
+test('forgot: بريد غير صالح => 400', async () => {
+  const res = mkRes(); await forgot(post({ email: 'nope' }), res);
+  assert.equal(res.code, 400);
+});
+
+test('reset: كلمة مرور قصيرة => 400؛ رمز بلا recovery (جلسة دخول عادية) => 401', async () => {
+  let res = mkRes(); await reset(post({ access_token: jwt([{ method: 'recovery' }]), password: 'short' }), res);
+  assert.equal(res.code, 400); assert.equal(res.body.error, 'weak_password');
+  // جلسة دخول عادية مسروقة لا تكفي لتغيير كلمة المرور
+  res = mkRes(); await reset(post({ access_token: jwt([{ method: 'password' }]), password: 'a-long-password-1' }), res);
+  assert.equal(res.code, 401); assert.equal(res.body.error, 'invalid_recovery');
+  res = mkRes(); await reset(post({ access_token: 'garbage', password: 'a-long-password-1' }), res);
+  assert.equal(res.code, 401);
+  res = mkRes(); await reset(post({ password: 'a-long-password-1' }), res);
+  assert.equal(res.code, 401);
+});

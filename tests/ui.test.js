@@ -12,10 +12,10 @@ const windows = [];
 after(() => windows.forEach((w) => w.close()));
 const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 
-async function boot() {
+async function boot(url = 'https://station.test/') {
   const calls = [];
   const dom = new JSDOM(html, {
-    runScripts: 'dangerously', url: 'https://station.test/', pretendToBeVisual: true,
+    runScripts: 'dangerously', url, pretendToBeVisual: true,
     beforeParse(w) {
       w.HTMLCanvasElement.prototype.getContext = () => new Proxy({}, { get: () => () => ({}), set: () => true });
       w.confirm = () => true;
@@ -134,4 +134,65 @@ test('الخروج يمسح كل بيانات المريض المحلية', asyn
   await w.logout();
   const left = Object.keys(w.localStorage).filter((k) => k.startsWith('station.'));
   assert.deepEqual(left, []);
+});
+
+test('التسجيل: التبديل بين الدخول والإنشاء، وطلب رمز الدعوة عند رفضه', async () => {
+  const { w, doc, calls } = await boot();
+  const btn = doc.querySelector('#view-login form button[type=submit]');
+  assert.match(btn.textContent, /تسجيل الدخول/);
+  doc.getElementById('btn-auth-toggle').click();
+  assert.match(btn.textContent, /إنشاء حساب/);
+  assert.ok(doc.getElementById('invite-wrap').classList.contains('hidden'));
+
+  doc.getElementById('login-user').value = 'new@x.dz';
+  doc.getElementById('login-pass').value = 'a-long-password-1';
+  w.fetch = async (path, opts) => { calls.push({ path }); return { ok: false, status: 403, json: async () => ({ error: 'invalid_invite' }) }; };
+  doc.querySelector('#view-login form').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
+  await tick(40);
+  assert.ok(calls.some((c) => c.path === '/api/auth/signup'));
+  assert.ok(!doc.getElementById('invite-wrap').classList.contains('hidden')); // ظهر حقل الرمز
+
+  w.fetch = async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) });
+  doc.getElementById('invite-code').value = 'sesame';
+  doc.querySelector('#view-login form').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
+  await tick(40);
+  assert.match(btn.textContent, /تسجيل الدخول/); // عاد لوضع الدخول بعد النجاح
+  assert.equal(doc.getElementById('login-pass').value, '');
+});
+
+const submit = (w, doc) => doc.querySelector('#view-login form').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
+const okFetch = (calls) => async (path, opts = {}) => { calls.push({ path, body: opts.body ? JSON.parse(opts.body) : null }); return { ok: true, status: 200, json: async () => ({ ok: true }) }; };
+
+test('نسيت كلمة المرور: يخفي حقل كلمة المرور ويرسل البريد فقط', async () => {
+  const { w, doc, calls } = await boot();
+  doc.getElementById('btn-forgot').click();
+  assert.ok(doc.getElementById('login-pass').parentElement.parentElement.classList.contains('hidden'));
+  assert.equal(doc.getElementById('login-pass').required, false);
+  doc.getElementById('login-user').value = 'dr@x.dz';
+  w.fetch = okFetch(calls);
+  submit(w, doc); await tick(40);
+  const c = calls.find((x) => x.path === '/api/auth/forgot');
+  assert.deepEqual(c.body, { email: 'dr@x.dz' });
+  assert.match(doc.querySelector('#view-login form button[type=submit]').textContent, /تسجيل الدخول/); // رجع لوضع الدخول
+});
+
+test('رابط الاستعادة: يُقرأ الرمز من الـ hash ويُمسح من الرابط ثم يُرسل مع كلمة المرور الجديدة', async () => {
+  const { w, doc, calls } = await boot('https://station.test/#access_token=REC123&refresh_token=r&type=recovery');
+  assert.equal(w.location.hash, ''); // لا يبقى الرمز في الرابط/السجل
+  assert.ok(doc.getElementById('login-user').parentElement.parentElement.classList.contains('hidden'));
+  assert.match(doc.querySelector('#view-login form button[type=submit]').textContent, /تعيين كلمة المرور/);
+  doc.getElementById('login-pass').value = 'brand-new-password-1';
+  w.fetch = okFetch(calls);
+  submit(w, doc); await tick(40);
+  const c = calls.find((x) => x.path === '/api/auth/reset');
+  assert.deepEqual(c.body, { access_token: 'REC123', password: 'brand-new-password-1' });
+  assert.match(doc.querySelector('#view-login form button[type=submit]').textContent, /تسجيل الدخول/);
+});
+
+test('رابط تأكيد البريد أو رابط منتهٍ: يُمسح الـ hash ولا يدخل وضع الاستعادة', async () => {
+  const a = await boot('https://station.test/#access_token=X&type=signup');
+  assert.equal(a.w.location.hash, '');
+  assert.match(a.doc.querySelector('#view-login form button[type=submit]').textContent, /تسجيل الدخول/);
+  const b = await boot('https://station.test/#error=access_denied&error_code=otp_expired');
+  assert.equal(b.w.location.hash, '');
 });
