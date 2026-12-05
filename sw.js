@@ -1,8 +1,9 @@
 // Service Worker: يجعل التطبيق يعمل دون اتصال بعد أول تحميل. لا يخزّن /api أبداً (بيانات مرضى).
-const VERSION = 'v1';
+const VERSION = 'v3';
 const SHELL = `station-shell-${VERSION}`;
 const RUNTIME = `station-rt-${VERSION}`;
-const SHELL_URLS = ['/', '/index.html', '/styles.css', '/lib/station.js', '/lib/validation.js', '/lib/ble-parsers.js', '/manifest.webmanifest', '/icon.svg'];
+const SHELL_URLS = ['/', '/index.html', '/styles.css', '/lib/station.js', '/lib/validation.js', '/lib/ble-parsers.js', '/manifest.webmanifest', '/icon.svg',
+  '/vendor/fontawesome/css/all.min.css', '/vendor/fontawesome/webfonts/fa-solid-900.woff2', '/vendor/fontawesome/webfonts/fa-regular-400.woff2', '/vendor/fontawesome/webfonts/fa-brands-400.woff2'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(SHELL).then((c) => c.addAll(SHELL_URLS)).then(() => self.skipWaiting()));
@@ -26,6 +27,18 @@ async function staleWhileRevalidate(req, cacheName) {
   return cached || (await network) || Response.error();
 }
 
+// ملفات التطبيق: الشبكة أولاً كي يصل التحديث فور نشره، والمخزَّن عند انقطاع الاتصال فقط.
+async function networkFirst(req) {
+  const cache = await caches.open(SHELL);
+  try {
+    const res = await fetch(req);
+    if (res.ok) cache.put(req, res.clone());
+    return res;
+  } catch {
+    return (await cache.match(req)) || Response.error();
+  }
+}
+
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;
@@ -36,5 +49,6 @@ self.addEventListener('fetch', (e) => {
     e.respondWith(fetch(req).catch(() => caches.match('/index.html')));
     return;
   }
-  e.respondWith(staleWhileRevalidate(req, url.origin === location.origin ? SHELL : RUNTIME));
+  // خطوط وأيقونات CDN: ثابتة بنسخ محددة فلا بأس بالمخزَّن أولاً
+  e.respondWith(url.origin === location.origin ? networkFirst(req) : staleWhileRevalidate(req, RUNTIME));
 });
