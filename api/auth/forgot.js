@@ -10,7 +10,10 @@ export default route({
     const { error } = await getAnon().auth.resetPasswordForEmail(email.trim());
     if (error) {
       if (error.status === 429 || /rate/i.test(error.code || '')) throw new HttpError(429, 'rate_limited');
-      console.error('forgot_failed', error.code, error.message); // نُخفي السبب عن العميل
+      // فشل الإرسال (SMTP غير مضبوط أو عنوان غير مصرَّح به...) يجب أن يظهر للمستخدم؛
+      // Supabase يردّ بنجاح للبريد غير المسجَّل أصلاً، فهذا لا يكشف وجود الحسابات.
+      console.error('forgot_failed', error.code, error.message);
+      throw new HttpError(502, 'email_send_failed');
     }
     await audit(req, null, 'auth.forgot');
     send(res, 200, { ok: true });
