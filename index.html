@@ -1,0 +1,900 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Station Portable de Dépistage Cardio-Métabolique</title>
+    <!-- تحميل Tailwind CSS -->
+    <link rel="stylesheet" href="/styles.css">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <meta name="theme-color" content="#1d4ed8">
+    <link rel="icon" href="/icon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="/icon-192.png">
+    <!-- خطوط عربية ولاتينية احترافية -->
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <!-- أيقونات FontAwesome -->
+    <link rel="stylesheet" href="/vendor/fontawesome/css/all.min.css">
+    <style>
+        body {
+            font-family: 'Cairo', 'Inter', sans-serif;
+            background-color: #f0f4f8;
+            -webkit-tap-highlight-color: transparent;
+        }
+        [dir="ltr"] body {
+            font-family: 'Inter', 'Cairo', sans-serif;
+        }
+        /* تأثير الشبكة الطبية لخلفية تخطيط القلب ECG */
+        .ecg-grid {
+            background-color: #06141b;
+            background-image: 
+                linear-gradient(to right, rgba(16, 185, 129, 0.12) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(16, 185, 129, 0.12) 1px, transparent 1px),
+                linear-gradient(to right, rgba(16, 185, 129, 0.25) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(16, 185, 129, 0.25) 1px, transparent 1px);
+            background-size: 10px 10px, 10px 10px, 50px 50px, 50px 50px;
+        }
+        /* تنسيقات الطباعة لتوليد التقرير الطبي PDF */
+        @media print {
+            body * {
+                visibility: hidden;
+            }
+            #printable-report, #printable-report * {
+                visibility: visible;
+            }
+            #printable-report {
+                position: fixed;
+                left: 0;
+                top: 0;
+                width: 100%;
+                background: white !important;
+                box-shadow: none !important;
+                border: none !important;
+            }
+            .no-print {
+                display: none !important;
+            }
+        }
+        /* حركة نبض القلب */
+        @keyframes heartbeat {
+            0%, 100% { transform: scale(1); }
+            25% { transform: scale(1.18); }
+            50% { transform: scale(1); }
+            75% { transform: scale(1.12); }
+        }
+        .animate-heartbeat {
+            animation: heartbeat 1s infinite;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col items-center justify-center p-0 sm:p-4">
+
+    <!-- حاوية التطبيق الرئيسية (مصممة لتبدو كتطبيق هاتف أنيق ومتجاوب على الشاشات الكبيرة) -->
+    <div id="app-container" class="w-full max-w-md bg-white sm:rounded-3xl shadow-2xl overflow-hidden min-h-screen sm:min-h-[820px] sm:max-h-[880px] flex flex-col relative border border-slate-200">
+
+        <!-- شريط الحالة العلوي (Header) -->
+        <header class="bg-gradient-to-l from-blue-700 to-blue-600 text-white px-4 py-3.5 flex items-center justify-between shadow-md z-20 shrink-0">
+            <div class="flex items-center gap-2.5">
+                <div class="w-9 h-9 bg-white rounded-xl flex items-center justify-center shadow-sm">
+                    <i class="fa-solid fa-heart-pulse text-red-500 text-xl"></i>
+                </div>
+                <div>
+                    <h1 class="text-sm font-bold leading-tight" data-i18n="appTitle">محطة الكشف القلبي والأيضي</h1>
+                    <div class="flex items-center gap-1.5 text-[11px] text-blue-100">
+                        <span id="ble-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
+                        <span id="ble-status-text" data-i18n="statusDisconnected">غير متصل بالجهاز</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- زر تبديل اللغة AR / FR -->
+            <div class="flex items-center gap-2"><button id="btn-logout" onclick="logout()" class="hidden text-xs font-bold bg-white/15 hover:bg-white/25 text-white px-2.5 py-1.5 rounded-lg" title="تسجيل الخروج"><i class="fa-solid fa-right-from-bracket"></i></button><button onclick="toggleLanguage()" class="bg-white/20 hover:bg-white/30 active:scale-95 transition px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 backdrop-blur-sm border border-white/25">
+                <i class="fa-solid fa-globe"></i>
+                <span id="lang-label">FR</span>
+            </button></div>
+        </header>
+
+        <!-- منطقة إشعارات الحالة (Toast Notification) -->
+        <div id="toast" class="hidden fixed top-16 left-1/2 -translate-x-1/2 z-50 bg-slate-900/95 text-white px-4 py-2.5 rounded-2xl text-xs font-semibold shadow-xl flex items-center gap-2 transition-all duration-300">
+            <i id="toast-icon" class="fa-solid fa-circle-check text-emerald-400"></i>
+            <span id="toast-msg"></span>
+        </div>
+
+        <!-- المحتوى المتغير للشاشات -->
+        <main class="flex-1 overflow-y-auto bg-slate-50 pb-20">
+
+            <!-- ================= 1. شاشة تسجيل الدخول (Login View) ================= -->
+            <section id="view-login" class="p-6 flex flex-col justify-center min-h-full">
+                <div class="text-center mb-6">
+                    <div class="w-20 h-20 mx-auto bg-blue-50 rounded-3xl flex items-center justify-center shadow-inner border border-blue-100 mb-3">
+                        <svg class="w-12 h-12" viewBox="0 0 64 64" fill="none">
+                            <path d="M32 56C32 56 8 40.5 8 22.5C8 14.5 14.2 8 22 8C26.8 8 30.8 10.5 32 14.2C33.2 10.5 37.2 8 42 8C49.8 8 56 14.5 56 22.5C56 40.5 32 56 32 56Z" fill="#1D4ED8"/>
+                            <path d="M32 14.2C33.2 10.5 37.2 8 42 8C49.8 8 56 14.5 56 22.5C56 30 51.5 36.8 46 42.5L32 14.2Z" fill="#EF4444" fill-opacity="0.85"/>
+                            <path d="M12 31H22L26 22L31 41L36 26L40 31H52" stroke="white" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+                        </svg>
+                    </div>
+                    <h2 class="text-xl font-extrabold text-slate-800" data-i18n="welcomeTitle">محطة الفحص المحمولة</h2>
+                    <p class="text-xs font-semibold text-blue-600 mt-1" data-i18n="slogan">الصحة للجميع • Santé pour Tous</p>
+                </div>
+
+                <form onsubmit="handleLogin(event)" class="space-y-4 bg-white p-5 rounded-2xl shadow-sm border border-slate-100">
+                    <div>
+                        <label class="block text-xs font-bold text-slate-600 mb-1.5" data-i18n="username">البريد الإلكتروني</label>
+                        <div class="relative">
+                            <i class="fa-solid fa-user text-slate-400 absolute top-3.5 ltr:left-3.5 rtl:right-3.5 text-sm"></i>
+                            <input type="email" id="login-user" placeholder="name@example.com" autocomplete="username" inputmode="email" required class="w-full bg-slate-50 border border-slate-200 rounded-xl py-2.5 ltr:pl-10 rtl:pr-10 px-3 text-sm focus:outline-none focus:border-blue-500 focus:bg-white transition">
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-slate-600 mb-1.5" data-i18n="password">كلمة المرور</label>
+                        <div class="relative">
+                            <i class="fa-solid fa-lock text-slate-400 absolute top-3.5 ltr:left-3.5 rtl:right-3.5 text-sm"></i>
+                            <input type="password" id="login-pass" autocomplete="current-password" required class="w-full bg-slate-50 border border-slate-200 rounded-xl py-2.5 ltr:pl-10 rtl:pr-10 px-3 text-sm focus:outline-none focus:border-blue-500 focus:bg-white transition">
+                        </div>
+                    </div>
+                    <button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-bold py-3 rounded-xl shadow-md shadow-blue-200 transition text-sm" data-i18n="btnLogin">
+                        تسجيل الدخول
+                    </button>
+                </form>
+
+                
+
+                <div class="mt-6 flex justify-center gap-4 text-[11px] text-slate-400 font-semibold">
+                    <span><i class="fa-solid fa-wifi text-emerald-500"></i> Offline-First</span>
+                    <span><i class="fa-brands fa-bluetooth-b text-blue-500"></i> ESP32-S3 BLE</span>
+                </div>
+            </section>
+
+            <!-- ================= 2. شاشة لوحة التحكم الرئيسية (Dashboard View) ================= -->
+            <section id="view-dashboard" class="hidden p-4 space-y-4">
+                
+                <!-- بطاقة بيانات المريض الحالي -->
+                <div class="bg-white p-3.5 rounded-2xl shadow-sm border border-slate-100 flex items-center justify-between">
+                    <div class="flex items-center gap-3">
+                        <div class="w-11 h-11 rounded-2xl bg-blue-100 text-blue-700 flex items-center justify-center font-bold text-lg">
+                            <i class="fa-solid fa-user-injured"></i>
+                        </div>
+                        <div>
+                            <div class="flex items-center gap-2">
+                                <h3 id="patient-display-name" class="font-bold text-sm text-slate-800">—</h3>
+                                <span class="text-[10px] bg-blue-50 text-blue-600 px-2 py-0.5 rounded-full font-bold" id="patient-display-meta">—</span>
+                            </div>
+                            <p class="text-[11px] text-slate-400 mt-0.5" id="patient-display-body">—</p>
+                            <button type="button" onclick="newPatient()" class="mt-1.5 text-[10px] font-bold text-blue-600 hover:text-blue-800"><i class="fa-solid fa-user-plus"></i> <span>مريض جديد / Nouveau patient</span></button>
+                        </div>
+                    </div>
+                    <button onclick="openPatientModal()" class="p-2.5 bg-slate-100 hover:bg-blue-50 text-slate-600 hover:text-blue-600 rounded-xl transition" title="تعديل المريض">
+                        <i class="fa-solid fa-user-pen text-sm"></i>
+                    </button>
+                </div>
+
+                <!-- شريط الربط مع الجهاز ESP32-S3 -->
+                <div class="bg-gradient-to-r from-slate-800 to-slate-900 text-white p-3.5 rounded-2xl shadow-md flex items-center justify-between">
+                    <div class="flex items-center gap-3">
+                        <div class="w-10 h-10 rounded-xl bg-blue-500/20 border border-blue-400/30 flex items-center justify-center text-blue-400">
+                            <i class="fa-brands fa-bluetooth-b text-lg"></i>
+                        </div>
+                        <div>
+                            <div class="text-xs font-bold flex items-center gap-1.5">
+                                <span>ESP32-S3-Cardio</span>
+                                <span id="device-badge" class="text-[10px] bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded-full" data-i18n="ready">جاهز</span>
+                            </div>
+                            <p class="text-[10px] text-slate-400 font-mono mt-0.5">MAC: AC:12:34:56:78:90</p>
+                        </div>
+                    </div>
+                    <button id="btn-connect" onclick="connectDevice()" class="bg-blue-600 hover:bg-blue-500 active:scale-95 text-white text-xs font-bold px-3.5 py-2 rounded-xl transition shadow">
+                        <span data-i18n="connect">ربط الجهاز</span>
+                    </button>
+                </div>
+
+                <!-- تنبيه أمان شحن الجهاز أثناء تخطيط القلب (من الصورة الأولى) -->
+                <div class="bg-amber-50 border border-amber-200 rounded-xl p-2.5 flex items-center gap-2.5 text-[11px] text-amber-800">
+                    <i class="fa-solid fa-triangle-exclamation text-amber-500 text-sm shrink-0"></i>
+                    <span data-i18n="safetyNote">تنبيه: يُمنع شحن الجهاز أثناء قياس تخطيط القلب (ECG) لعزل المريض وحمايته.</span>
+                </div>
+
+                <!-- شبكة المؤشرات الحيوية الخمسة (5 Vital Signs Cards) -->
+                <div class="grid grid-cols-2 gap-3">
+                    <!-- 1. النبض Pouls -->
+                    <div class="bg-rose-50/80 border border-rose-100 p-3.5 rounded-2xl relative overflow-hidden">
+                        <div class="flex items-center justify-between mb-1">
+                            <span class="text-xs font-bold text-rose-800" data-i18n="pulse">النبض (Pouls)</span>
+                            <i id="heart-icon" class="fa-solid fa-heart text-rose-500 text-base"></i>
+                        </div>
+                        <div class="flex items-baseline gap-1 mt-1">
+                            <span id="val-hr" class="text-2xl font-extrabold text-slate-800">--</span>
+                            <span class="text-xs font-semibold text-slate-500">bpm</span>
+                        </div>
+                        <span id="st-hr" class="inline-block mt-1.5 text-[10px] font-bold px-2 py-0.5 rounded-full text-slate-500 bg-slate-100">—</span>
+                    </div>
+
+                    <!-- 2. الأكسجين SpO2 -->
+                    <div class="bg-sky-50/80 border border-sky-100 p-3.5 rounded-2xl relative overflow-hidden">
+                        <div class="flex items-center justify-between mb-1">
+                            <span class="text-xs font-bold text-sky-800">SpO₂</span>
+                            <i class="fa-solid fa-droplet text-sky-500 text-base"></i>
+                        </div>
+                        <div class="flex items-baseline gap-1 mt-1">
+                            <span id="val-spo2" class="text-2xl font-extrabold text-slate-800">--</span>
+                            <span class="text-xs font-semibold text-slate-500">%</span>
+                        </div>
+                        <span id="st-spo2" class="inline-block mt-1.5 text-[10px] font-bold px-2 py-0.5 rounded-full text-slate-500 bg-slate-100">—</span>
+                    </div>
+
+                    <!-- 3. ضغط الدم Pression Artérielle -->
+                    <div class="bg-emerald-50/80 border border-emerald-100 p-3.5 rounded-2xl relative overflow-hidden">
+                        <div class="flex items-center justify-between mb-1">
+                            <span class="text-xs font-bold text-emerald-800" data-i18n="bp">ضغط الدم</span>
+                            <i class="fa-solid fa-stethoscope text-emerald-600 text-base"></i>
+                        </div>
+                        <div class="flex items-baseline gap-1 mt-1">
+                            <span id="val-bp" class="text-xl font-extrabold text-slate-800">--</span>
+                            <span class="text-[10px] font-semibold text-slate-500">mmHg</span>
+                        </div>
+                        <span id="st-bp" class="inline-block mt-1.5 text-[10px] font-bold px-2 py-0.5 rounded-full text-slate-500 bg-slate-100">—</span>
+                    </div>
+
+                    <!-- 4. درجة الحرارة Température -->
+                    <div class="bg-amber-50/80 border border-amber-100 p-3.5 rounded-2xl relative overflow-hidden">
+                        <div class="flex items-center justify-between mb-1">
+                            <span class="text-xs font-bold text-amber-800" data-i18n="temp">الحرارة</span>
+                            <i class="fa-solid fa-temperature-half text-amber-500 text-base"></i>
+                        </div>
+                        <div class="flex items-baseline gap-1 mt-1">
+                            <span id="val-temp" class="text-2xl font-extrabold text-slate-800">--</span>
+                            <span class="text-xs font-semibold text-slate-500">°C</span>
+                        </div>
+                        <span id="st-temp" class="inline-block mt-1.5 text-[10px] font-bold px-2 py-0.5 rounded-full text-slate-500 bg-slate-100">—</span>
+                    </div>
+
+                    <!-- 5. سكر الدم Glycémie (بطاقة عريضة) -->
+                    <div class="col-span-2 bg-purple-50/80 border border-purple-100 p-3.5 rounded-2xl flex items-center justify-between">
+                        <div>
+                            <div class="flex items-center gap-2">
+                                <i class="fa-solid fa-cubes-stacked text-purple-600"></i>
+                                <span class="text-xs font-bold text-purple-900" data-i18n="glucose">نسبة السكر (Glycémie)</span>
+                            </div>
+                            <div class="flex items-baseline gap-1.5 mt-1">
+                                <span id="val-glucose" class="text-2xl font-extrabold text-slate-800">--</span>
+                                <span class="text-xs font-semibold text-slate-500">mg/dL (0.92 g/L)</span>
+                            </div>
+                        </div>
+                        <span id="st-glucose" class="text-xs font-bold px-3 py-1 rounded-full text-slate-500 bg-slate-100">—</span>
+                    </div>
+                </div>
+
+                <!-- زر بدء / إيقاف الفحص المباشر -->
+                <div class="pt-1 flex gap-2.5">
+                    <button id="btn-start-test" onclick="toggleMeasurement()" class="flex-1 bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-bold py-3.5 rounded-2xl shadow-lg shadow-blue-200 transition flex items-center justify-center gap-2 text-sm">
+                        <i class="fa-solid fa-play"></i>
+                        <span data-i18n="startTest">بدء الفحص المباشر</span>
+                    </button>
+                    <button onclick="saveCurrentExam()" class="bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white font-bold px-4 rounded-2xl shadow-lg shadow-emerald-100 transition flex items-center justify-center" title="حفظ النتيجة وإصدار تقرير">
+                        <i class="fa-solid fa-file-medical text-lg"></i>
+                    </button>
+                </div>
+            </section>
+
+            <!-- ================= 3. شاشة تخطيط القلب المباشر (ECG Live View) ================= -->
+            <section id="view-ecg" class="hidden p-4 space-y-4">
+                <div class="flex items-center justify-between">
+                    <h2 class="text-base font-extrabold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-wave-square text-emerald-600"></i>
+                        <span data-i18n="ecgTitle">تخطيط القلب المباشر (ECG)</span>
+                    </h2>
+                    <span id="ecg-live-badge" style="display:none" class="bg-emerald-100 text-emerald-700 text-[11px] font-bold px-2.5 py-1 rounded-full flex items-center gap-1">
+                        <span class="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span> LIVE
+                    </span>
+                </div>
+
+                <!-- شاشة رسم ECG الحية -->
+                <div class="ecg-grid rounded-2xl p-2 shadow-inner border-2 border-slate-800 relative overflow-hidden">
+                    <div class="flex justify-between text-[10px] font-mono text-emerald-400/80 px-2 pt-1">
+                        <span>LEAD II • 25 mm/s</span>
+                        <span>10 mm/mV</span>
+                    </div>
+                    <canvas id="ecg-canvas" class="w-full h-52 block"></canvas>
+                    <div class="bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 text-xs font-bold py-1.5 px-3 rounded-xl text-center mt-1">
+                        <i class="fa-solid fa-circle-check"></i> <span data-i18n="goodSignal">إشارة ذات جودة عالية (ADS1292R)</span>
+                    </div>
+                </div>
+
+                <!-- مؤشرات تخطيط القلب -->
+                <div class="grid grid-cols-3 gap-2.5 text-center">
+                    <div class="bg-white p-3 rounded-2xl border border-slate-100 shadow-sm">
+                        <span class="text-[11px] text-slate-400 font-bold block">FC (BPM)</span>
+                        <span id="ecg-bpm" class="text-xl font-extrabold text-slate-800">--</span>
+                    </div>
+                    <div class="bg-white p-3 rounded-2xl border border-slate-100 shadow-sm">
+                        <span class="text-[11px] text-slate-400 font-bold block" data-i18n="duration">المدة</span>
+                        <span id="ecg-timer" class="text-xl font-extrabold text-blue-600">30s</span>
+                    </div>
+                    <div class="bg-white p-3 rounded-2xl border border-slate-100 shadow-sm">
+                        <span class="text-[11px] text-slate-400 font-bold block">IMU Filter</span>
+                        <span class="text-sm font-extrabold text-emerald-600 mt-1 block">ON</span>
+                    </div>
+                </div>
+
+                <button onclick="toggleMeasurement()" id="btn-ecg-toggle" class="w-full bg-rose-600 hover:bg-rose-700 text-white font-bold py-3 rounded-2xl shadow transition text-sm">
+                    <span data-i18n="toggleEcg">تشغيل / إيقاف المحاكاة الحية</span>
+                </button>
+            </section>
+
+            <!-- ================= 4. شاشة السجل التاريخي (History View) ================= -->
+            <section id="view-history" class="hidden p-4 space-y-4">
+                <div class="flex items-center justify-between">
+                    <h2 class="text-base font-extrabold text-slate-800" data-i18n="historyTitle">سجل الفحوصات السابقة</h2>
+                    <span id="history-count" class="text-xs font-bold bg-blue-100 text-blue-700 px-2.5 py-1 rounded-full">0</span>
+                </div>
+
+                <div id="history-list" class="space-y-3">
+                    <!-- يتم تعبئة العناصر ديناميكياً عبر JavaScript -->
+                </div>
+            </section>
+
+            <!-- ================= 5. شاشة التقرير الطبي (Report PDF View) ================= -->
+            <section id="view-report" class="hidden p-4 space-y-4">
+                <div id="printable-report" class="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 space-y-4">
+                    <!-- ترويسة التقرير -->
+                    <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+                        <div class="flex items-center gap-2.5">
+                            <i class="fa-solid fa-heart-pulse text-red-500 text-2xl"></i>
+                            <div>
+                                <h3 class="font-extrabold text-sm text-slate-800" data-i18n="reportHeader">تقرير الكشف القلبي والأيضي</h3>
+                                <p class="text-[10px] text-slate-400">Station Portable Cardio-Métabolique</p>
+                            </div>
+                        </div>
+                        <span id="report-date" class="text-[11px] font-mono text-slate-500 bg-slate-100 px-2 py-1 rounded-lg">—</span>
+                    </div>
+
+                    <!-- معلومات المريض -->
+                    <div class="bg-slate-50 p-3 rounded-xl text-xs space-y-1 border border-slate-100">
+                        <div class="flex justify-between">
+                            <span class="text-slate-500" data-i18n="patientLabel">المريض:</span>
+                            <span id="rep-name" class="font-bold text-slate-800">—</span>
+                        </div>
+                        <div class="flex justify-between">
+                            <span class="text-slate-500" data-i18n="ageGenderLabel">العمر / الجنس:</span>
+                            <span id="rep-meta" class="font-bold text-slate-800">—</span>
+                        </div>
+                    </div>
+
+                    <!-- جدول النتائج -->
+                    <table class="w-full text-xs border-collapse">
+                        <thead>
+                            <tr class="bg-blue-50 text-blue-800">
+                                <th class="p-2 text-start rounded-s-lg" data-i18n="colParam">المؤشر الحيوي</th>
+                                <th class="p-2 text-center" data-i18n="colVal">القيمة</th>
+                                <th class="p-2 text-end rounded-e-lg" data-i18n="colState">الحالة</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-100">
+                            <tr>
+                                <td class="p-2.5 font-bold text-slate-700" data-i18n="pulse">النبض (Pouls)</td>
+                                <td class="p-2.5 text-center font-mono font-bold" id="rep-hr">--</td>
+                                <td class="p-2.5 text-end font-bold text-[11px]" id="rep-st-hr"></td>
+                            </tr>
+                            <tr>
+                                <td class="p-2.5 font-bold text-slate-700">SpO₂</td>
+                                <td class="p-2.5 text-center font-mono font-bold" id="rep-spo2">--</td>
+                                <td class="p-2.5 text-end font-bold text-[11px]" id="rep-st-spo2"></td>
+                            </tr>
+                            <tr>
+                                <td class="p-2.5 font-bold text-slate-700" data-i18n="bp">ضغط الدم</td>
+                                <td class="p-2.5 text-center font-mono font-bold" id="rep-bp">--</td>
+                                <td class="p-2.5 text-end font-bold text-[11px]" id="rep-st-bp"></td>
+                            </tr>
+                            <tr>
+                                <td class="p-2.5 font-bold text-slate-700" data-i18n="temp">درجة الحرارة</td>
+                                <td class="p-2.5 text-center font-mono font-bold" id="rep-temp">--</td>
+                                <td class="p-2.5 text-end font-bold text-[11px]" id="rep-st-temp"></td>
+                            </tr>
+                            <tr>
+                                <td class="p-2.5 font-bold text-slate-700" data-i18n="glucose">نسبة السكر</td>
+                                <td class="p-2.5 text-center font-mono font-bold" id="rep-glucose">--</td>
+                                <td class="p-2.5 text-end font-bold text-[11px]" id="rep-st-glucose"></td>
+                            </tr>
+                        </tbody>
+                    </table>
+
+                    <!-- الخلاصة الطبية (ديناميكية) -->
+                    <div id="rep-conclusion" class="border p-3 rounded-xl flex items-center gap-3 bg-slate-50 border-slate-200">
+                        <i id="rep-concl-icon" class="fa-solid fa-circle-question text-slate-400 text-2xl"></i>
+                        <div>
+                            <div id="rep-concl-title" class="text-xs font-extrabold text-slate-700"></div>
+                            <p id="rep-concl-desc" class="text-[11px] text-slate-600 mt-0.5"></p>
+                        </div>
+                    </div>
+                    <p id="rep-disclaimer" class="text-[10px] text-slate-400 leading-relaxed"></p>
+                </div>
+
+                <!-- أزرار تحميل PDF ومشاركة -->
+                <div class="grid grid-cols-2 gap-3 no-print">
+                    <button onclick="window.print()" class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-2xl shadow-md text-xs flex items-center justify-center gap-2">
+                        <i class="fa-solid fa-file-pdf"></i>
+                        <span data-i18n="btnPdf">حفظ / طباعة PDF</span>
+                    </button>
+                    <button onclick="copyReportSummary()" class="bg-slate-800 hover:bg-slate-900 text-white font-bold py-3 rounded-2xl shadow-md text-xs flex items-center justify-center gap-2">
+                        <i class="fa-solid fa-share-nodes"></i>
+                        <span data-i18n="btnShare">نسخ للمشاركة</span>
+                    </button>
+                </div>
+                <button id="btn-upload-pdf" onclick="uploadReportPdf()" class="no-print w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold py-3 rounded-2xl shadow-md text-xs flex items-center justify-center gap-2">
+                    <i class="fa-solid fa-cloud-arrow-up"></i>
+                    <span>حفظ التقرير (PDF) في السحابة • Envoyer le rapport</span>
+                </button>
+            </section>
+
+        </main>
+
+        <!-- نافذة تعديل بيانات المريض (Modal) -->
+        <div id="patient-modal" class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-40 flex items-center justify-center p-4">
+            <div class="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl space-y-4">
+                <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+                    <h3 class="font-extrabold text-sm text-slate-800" data-i18n="modalPatientTitle">بيانات المريض الجديد</h3>
+                    <button onclick="closePatientModal()" class="text-slate-400 hover:text-slate-600"><i class="fa-solid fa-xmark text-lg"></i></button>
+                </div>
+                <form onsubmit="savePatientInfo(event)" class="space-y-3 text-xs">
+                    <div>
+                        <label class="block font-bold text-slate-600 mb-1" data-i18n="fullName">الاسم واللقب</label>
+                        <input type="text" id="inp-name" maxlength="120" required class="w-full border border-slate-200 rounded-xl p-2.5 bg-slate-50 focus:bg-white focus:outline-blue-500">
+                    </div>
+                    <div class="grid grid-cols-2 gap-2.5">
+                        <div>
+                            <label class="block font-bold text-slate-600 mb-1" data-i18n="age">العمر (سنة)</label>
+                            <input type="number" id="inp-age" min="0" max="120" required class="w-full border border-slate-200 rounded-xl p-2.5 bg-slate-50">
+                        </div>
+                        <div>
+                            <label class="block font-bold text-slate-600 mb-1" data-i18n="gender">الجنس</label>
+                            <select id="inp-gender" class="w-full border border-slate-200 rounded-xl p-2.5 bg-slate-50">
+                                <option value="F">أنثى / Femme</option>
+                                <option value="M">ذكر / Homme</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2.5">
+                        <div>
+                            <label class="block font-bold text-slate-600 mb-1" data-i18n="height">الطول (cm)</label>
+                            <input type="number" id="inp-height" min="30" max="250" class="w-full border border-slate-200 rounded-xl p-2.5 bg-slate-50">
+                        </div>
+                        <div>
+                            <label class="block font-bold text-slate-600 mb-1" data-i18n="weight">الوزن (kg)</label>
+                            <input type="number" id="inp-weight" min="2" max="400" class="w-full border border-slate-200 rounded-xl p-2.5 bg-slate-50">
+                        </div>
+                    </div>
+                    <button type="submit" class="w-full bg-blue-600 text-white font-bold py-3 rounded-xl mt-2 shadow" data-i18n="saveBtn">حفظ البيانات</button>
+                </form>
+            </div>
+        </div>
+
+        <!-- شريط التنقل السفلي (Bottom Navigation Bar - يظهر بعد تسجيل الدخول) -->
+        <nav id="bottom-nav" class="hidden bg-white border-t border-slate-200 px-2 py-2 grid grid-cols-4 gap-1 absolute bottom-0 w-full z-20 no-print">
+            <button onclick="switchTab('dashboard')" id="nav-dashboard" class="nav-btn text-blue-600 flex flex-col items-center py-1 rounded-xl transition">
+                <i class="fa-solid fa-house text-base"></i>
+                <span class="text-[10px] font-bold mt-1" data-i18n="navHome">الرئيسية</span>
+            </button>
+            <button onclick="switchTab('ecg')" id="nav-ecg" class="nav-btn text-slate-400 hover:text-slate-600 flex flex-col items-center py-1 rounded-xl transition">
+                <i class="fa-solid fa-heart-pulse text-base"></i>
+                <span class="text-[10px] font-bold mt-1">ECG</span>
+            </button>
+            <button onclick="switchTab('history')" id="nav-history" class="nav-btn text-slate-400 hover:text-slate-600 flex flex-col items-center py-1 rounded-xl transition">
+                <i class="fa-solid fa-clock-rotate-left text-base"></i>
+                <span class="text-[10px] font-bold mt-1" data-i18n="navHistory">السجل</span>
+            </button>
+            <button onclick="switchTab('report')" id="nav-report" class="nav-btn text-slate-400 hover:text-slate-600 flex flex-col items-center py-1 rounded-xl transition">
+                <i class="fa-solid fa-file-medical text-base"></i>
+                <span class="text-[10px] font-bold mt-1" data-i18n="navReport">التقرير</span>
+            </button>
+        </nav>
+
+    </div>
+
+    <script>
+        // ================= قاموس الترجمة (عربي / فرنسي) =================
+        const i18n = {
+            ar: {
+                appTitle: "محطة الكشف القلبي والأيضي",
+                statusDisconnected: "غير متصل بالجهاز",
+                statusConnected: "متصل بـ ESP32-S3",
+                welcomeTitle: "محطة الفحص المحمولة",
+                slogan: "الصحة للجميع • Santé pour Tous",
+                username: "البريد الإلكتروني",
+                password: "كلمة المرور",
+                btnLogin: "تسجيل الدخول",
+                or: "أو",
+                btnGuest: "الدخول بوضع الضيف (تجربة سريعة)",
+                ready: "جاهز",
+                connectedBadge: "متصل",
+                connect: "ربط الجهاز",
+                disconnect: "قطع الاتصال",
+                safetyNote: "تنبيه: يُمنع شحن الجهاز أثناء قياس تخطيط القلب (ECG) لعزل المريض وحمايته.",
+                pulse: "النبض (Pouls)",
+                bp: "ضغط الدم",
+                temp: "الحرارة",
+                glucose: "نسبة السكر (Glycémie)",
+                normal: "طبيعي",
+                startTest: "بدء الفحص المباشر",
+                stopTest: "إيقاف الفحص المباشر",
+                ecgTitle: "تخطيط القلب المباشر (ECG)",
+                goodSignal: "مصدر الإشارة: ADS1292R",
+                duration: "المدة",
+                toggleEcg: "تشغيل / إيقاف المحاكاة الحية",
+                historyTitle: "سجل الفحوصات السابقة",
+                reportHeader: "تقرير الكشف القلبي والأيضي",
+                patientLabel: "المريض:",
+                ageGenderLabel: "العمر / الجنس:",
+                colParam: "المؤشر الحيوي",
+                colVal: "القيمة",
+                colState: "الحالة",
+                conclusionTitle: "الخلاصة: الحالة الصحية العامة جيدة",
+                conclusionDesc: "جميع المؤشرات القلبية والأيضية ضمن النطاق الطبيعي.",
+                btnPdf: "حفظ / طباعة PDF",
+                btnShare: "نسخ للمشاركة",
+                modalPatientTitle: "بيانات المريض الجديد",
+                fullName: "الاسم واللقب",
+                age: "العمر (سنة)",
+                gender: "الجنس",
+                height: "الطول (cm)",
+                weight: "الوزن (kg)",
+                saveBtn: "حفظ البيانات",
+                navHome: "الرئيسية",
+                navHistory: "السجل",
+                navReport: "التقرير"
+            },
+            fr: {
+                appTitle: "Station Cardio-Métabolique",
+                statusDisconnected: "Appareil déconnecté",
+                statusConnected: "Connecté à ESP32-S3",
+                welcomeTitle: "Station Portable de Dépistage",
+                slogan: "Santé pour Tous • الصحة للجميع",
+                username: "E-mail",
+                password: "Mot de passe",
+                btnLogin: "Se Connecter",
+                or: "ou",
+                btnGuest: "Mode Invité (Démo Rapide)",
+                ready: "Prêt",
+                connectedBadge: "Connecté",
+                connect: "Connecter",
+                disconnect: "Déconnecter",
+                safetyNote: "IMPORTANT : Pas de recharge pendant l'acquisition ECG (Isolation Patient).",
+                pulse: "Pouls",
+                bp: "Pression Artérielle",
+                temp: "Température",
+                glucose: "Glycémie",
+                normal: "Normale",
+                startTest: "Démarrer le Test",
+                stopTest: "Arrêter les Mesures",
+                ecgTitle: "ECG en Direct",
+                goodSignal: "Source du signal : ADS1292R",
+                duration: "Durée",
+                toggleEcg: "Démarrer / Arrêter ECG",
+                historyTitle: "Historique des Examens",
+                reportHeader: "Rapport de Dépistage Cardio-Métabolique",
+                patientLabel: "Patient :",
+                ageGenderLabel: "Âge / Sexe :",
+                colParam: "Paramètre",
+                colVal: "Valeur",
+                colState: "État",
+                conclusionTitle: "Conclusion : État de santé global Bon",
+                conclusionDesc: "Tous les paramètres cardio-métaboliques sont normaux.",
+                btnPdf: "Enregistrer PDF",
+                btnShare: "Copier le Rapport",
+                modalPatientTitle: "Nouveau Patient",
+                fullName: "Nom et Prénom",
+                age: "Âge (ans)",
+                gender: "Sexe",
+                height: "Taille (cm)",
+                weight: "Poids (kg)",
+                saveBtn: "Enregistrer",
+                navHome: "Accueil",
+                navHistory: "Historique",
+                navReport: "Rapports"
+            }
+        };
+
+        // ================= حالة التطبيق (Application State) =================
+        let currentLang = 'ar';
+        let isConnected = false;
+        let isMeasuring = false;
+        let measureInterval = null;
+        let ecgAnimId = null;
+
+        let currentVitals = { hr: null, spo2: null, sys: null, dia: null, temp: null, glucose: null };
+
+        let patientInfo = { name: "", age: "", gender: "F", height: "", weight: "" };
+
+        // بيانات سجل تاريخي افتراضية (مطابقة للصور)
+        let examHistory = [];
+
+        // ================= وظائف تبديل اللغة =================
+        function toggleLanguage() {
+            currentLang = currentLang === 'ar' ? 'fr' : 'ar';
+            document.documentElement.lang = currentLang;
+            document.documentElement.dir = currentLang === 'ar' ? 'rtl' : 'ltr';
+            document.getElementById('lang-label').textContent = currentLang === 'ar' ? 'FR' : 'AR';
+            
+            document.querySelectorAll('[data-i18n]').forEach(el => {
+                const key = el.getAttribute('data-i18n');
+                if (i18n[currentLang][key]) {
+                    el.textContent = i18n[currentLang][key];
+                }
+            });
+            updateConnectionUI();
+        }
+
+        // ================= إشعارات منبثقة (Toast) =================
+        function showToast(msgAr, msgFr, isError = false) {
+            const toast = document.getElementById('toast');
+            const icon = document.getElementById('toast-icon');
+            const msg = document.getElementById('toast-msg');
+            
+            msg.textContent = currentLang === 'ar' ? msgAr : msgFr;
+            icon.className = isError ? "fa-solid fa-circle-exclamation text-rose-400" : "fa-solid fa-circle-check text-emerald-400";
+            
+            toast.classList.remove('hidden');
+            setTimeout(() => toast.classList.add('hidden'), 3000);
+        }
+
+        // ================= تسجيل الدخول والتنقل =================
+        function handleLogin(e) {
+            e.preventDefault();
+            enterApp();
+        }
+
+
+        function enterApp() {
+            document.getElementById('view-login').classList.add('hidden');
+            document.getElementById('bottom-nav').classList.remove('hidden');
+            switchTab('dashboard');
+            renderHistory();
+            initECGCanvas();
+        }
+
+        function switchTab(tabName) {
+            ['dashboard', 'ecg', 'history', 'report'].forEach(t => {
+                document.getElementById(`view-${t}`).classList.add('hidden');
+                const navBtn = document.getElementById(`nav-${t}`);
+                navBtn.classList.remove('text-blue-600');
+                navBtn.classList.add('text-slate-400');
+            });
+
+            document.getElementById(`view-${tabName}`).classList.remove('hidden');
+            const activeBtn = document.getElementById(`nav-${tabName}`);
+            activeBtn.classList.remove('text-slate-400');
+            activeBtn.classList.add('text-blue-600');
+
+            if (tabName === 'ecg') {
+                resizeECGCanvas();
+            }
+            if (tabName === 'report') {
+                syncReportData();
+            }
+        }
+
+        // ================= محاكاة الربط بالبلوتوث ESP32-S3 =================
+        function connectDevice() {
+            isConnected = !isConnected;
+            updateConnectionUI();
+            if (isConnected) {
+                showToast("تم الاتصال بجهاز ESP32-S3 بنجاح", "Connecté avec succès à ESP32-S3 !");
+            } else {
+                if (isMeasuring) toggleMeasurement();
+                showToast("تم قطع الاتصال بالجهاز", "Appareil déconnecté", true);
+            }
+        }
+
+        function updateConnectionUI() {
+            const dot = document.getElementById('ble-dot');
+            const statusText = document.getElementById('ble-status-text');
+            const badge = document.getElementById('device-badge');
+            const btn = document.getElementById('btn-connect');
+
+            if (isConnected) {
+                dot.className = "w-2 h-2 rounded-full bg-emerald-400 animate-pulse";
+                statusText.textContent = i18n[currentLang].statusConnected;
+                badge.textContent = i18n[currentLang].connectedBadge;
+                badge.className = "text-[10px] bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded-full";
+                btn.querySelector('span').textContent = i18n[currentLang].disconnect;
+                btn.className = "bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold px-3.5 py-2 rounded-xl transition shadow";
+            } else {
+                dot.className = "w-2 h-2 rounded-full bg-amber-400";
+                statusText.textContent = i18n[currentLang].statusDisconnected;
+                badge.textContent = i18n[currentLang].ready;
+                badge.className = "text-[10px] bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded-full";
+                btn.querySelector('span').textContent = i18n[currentLang].connect;
+                btn.className = "bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold px-3.5 py-2 rounded-xl transition shadow";
+            }
+        }
+
+        // ================= محاكاة القياس الحي للمؤشرات الحيوية =================
+        function toggleMeasurement() {
+            if (!isConnected) {
+                isConnected = true;
+                updateConnectionUI();
+            }
+
+            isMeasuring = !isMeasuring;
+            const btn = document.getElementById('btn-start-test');
+            const heartIcon = document.getElementById('heart-icon');
+
+            if (isMeasuring) {
+                btn.className = "flex-1 bg-rose-600 hover:bg-rose-700 text-white font-bold py-3.5 rounded-2xl shadow-lg shadow-rose-200 transition flex items-center justify-center gap-2 text-sm";
+                btn.innerHTML = `<i class="fa-solid fa-stop"></i><span>${i18n[currentLang].stopTest}</span>`;
+                heartIcon.classList.add('animate-heartbeat');
+                showToast("جاري استقبال القياسات الحية...", "Acquisition des mesures en temps réel...");
+
+                measureInterval = setInterval(() => {
+                    // توليد تغيرات طفيفة واقعية في القراءات
+                    currentVitals.hr = Math.floor(70 + Math.random() * 6);
+                    currentVitals.spo2 = Math.random() > 0.3 ? 98 : 99;
+                    currentVitals.sys = Math.floor(118 + Math.random() * 6);
+                    currentVitals.dia = Math.floor(78 + Math.random() * 5);
+                    currentVitals.temp = (36.5 + Math.random() * 0.3).toFixed(1);
+                    currentVitals.glucose = Math.floor(90 + Math.random() * 6);
+
+                    document.getElementById('val-hr').textContent = currentVitals.hr;
+                    document.getElementById('ecg-bpm').textContent = currentVitals.hr;
+                    document.getElementById('val-spo2').textContent = currentVitals.spo2;
+                    document.getElementById('val-bp').textContent = `${currentVitals.sys}/${currentVitals.dia}`;
+                    document.getElementById('val-temp').textContent = currentVitals.temp;
+                    document.getElementById('val-glucose').textContent = currentVitals.glucose;
+                }, 1500);
+            } else {
+                clearInterval(measureInterval);
+                btn.className = "flex-1 bg-blue-600 hover:bg-blue-700 text-white font-bold py-3.5 rounded-2xl shadow-lg shadow-blue-200 transition flex items-center justify-center gap-2 text-sm";
+                btn.innerHTML = `<i class="fa-solid fa-play"></i><span>${i18n[currentLang].startTest}</span>`;
+                heartIcon.classList.remove('animate-heartbeat');
+                showToast("تم إيقاف القياس وحفظ القيم", "Mesures arrêtées");
+            }
+        }
+
+        // ================= رسم تخطيط القلب الحي (ECG Canvas) =================
+        let ecgX = 0;
+        let ecgPoints = [];
+        // نمط موجة ECG حقيقية (P - QRS - T)
+        const ecgWavePattern = [
+            0, 0, 0.05, 0.1, 0.05, 0, 0, -0.1, 0.85, -0.35, 0.05, 0, 0.12, 0.22, 0.15, 0.05, 0, 0, 0, 0
+        ];
+        let patternIndex = 0;
+
+        function initECGCanvas() {
+            const canvas = document.getElementById('ecg-canvas');
+            const ctx = canvas.getContext('2d');
+            resizeECGCanvas();
+
+            function drawECG() {
+                const w = canvas.width;
+                const h = canvas.height;
+                const midY = h / 2;
+
+                // إضافة نقطة جديدة إذا كان الفحص يعمل أو في وضع العرض
+                const amplitude = isMeasuring ? (h * 0.38) : (h * 0.28);
+                const val = (window.StationBLE ? window.StationBLE.ecgSample(ecgWavePattern[patternIndex]) : ecgWavePattern[patternIndex]) * amplitude;
+                patternIndex = (patternIndex + 1) % ecgWavePattern.length;
+
+                ecgPoints.push(midY - val);
+                if (ecgPoints.length > w / 3) {
+                    ecgPoints.shift();
+                }
+
+                ctx.clearRect(0, 0, w, h);
+                ctx.beginPath();
+                ctx.strokeStyle = '#10b981';
+                ctx.lineWidth = 2.5;
+                ctx.shadowBlur = 8;
+                ctx.shadowColor = '#10b981';
+
+                for (let i = 0; i < ecgPoints.length; i++) {
+                    const x = i * 3;
+                    const y = ecgPoints[i];
+                    if (i === 0) ctx.moveTo(x, y);
+                    else ctx.lineTo(x, y);
+                }
+                ctx.stroke();
+                ctx.shadowBlur = 0;
+
+                setTimeout(() => {
+                    ecgAnimId = requestAnimationFrame(drawECG);
+                }, 45);
+            }
+            drawECG();
+        }
+
+        function resizeECGCanvas() {
+            const canvas = document.getElementById('ecg-canvas');
+            if (canvas && canvas.parentElement) {
+                canvas.width = canvas.parentElement.clientWidth - 16;
+                canvas.height = 200;
+            }
+        }
+        window.addEventListener('resize', resizeECGCanvas);
+
+        // ================= إدارة بيانات المريض =================
+        function openPatientModal() {
+            document.getElementById('patient-modal').classList.remove('hidden');
+        }
+        function closePatientModal() {
+            document.getElementById('patient-modal').classList.add('hidden');
+        }
+        function savePatientInfo(e) {
+            e.preventDefault();
+            patientInfo.name = document.getElementById('inp-name').value;
+            patientInfo.age = document.getElementById('inp-age').value;
+            patientInfo.gender = document.getElementById('inp-gender').value;
+            patientInfo.height = document.getElementById('inp-height').value;
+            patientInfo.weight = document.getElementById('inp-weight').value;
+
+            document.getElementById('patient-display-name').textContent = patientInfo.name;
+            document.getElementById('patient-display-meta').textContent = `${patientInfo.age} ans • ${patientInfo.gender}`;
+            document.getElementById('patient-display-body').textContent = `${patientInfo.height} cm • ${patientInfo.weight} kg`;
+            
+            closePatientModal();
+            showToast("تم تحديث ملف المريض", "Profil patient mis à jour");
+        }
+
+        // ================= السجل التاريخي والتقرير الطبي =================
+        function saveCurrentExam() {
+            const now = new Date();
+            const dateStr = `${now.toLocaleDateString('fr-FR')} - ${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}`;
+            
+            examHistory.unshift({
+                date: dateStr,
+                hr: currentVitals.hr,
+                spo2: currentVitals.spo2,
+                bp: `${currentVitals.sys}/${currentVitals.dia}`,
+                temp: currentVitals.temp,
+                glucose: currentVitals.glucose
+            });
+
+            renderHistory();
+            syncReportData();
+            switchTab('report');
+            showToast("تم حفظ الفحص وإصدار التقرير الطبي", "Examen enregistré et rapport généré");
+        }
+
+        function renderHistory() {
+            const container = document.getElementById('history-list');
+            document.getElementById('history-count').textContent = examHistory.length;
+            container.innerHTML = examHistory.map(item => `
+                <div class="bg-white p-3.5 rounded-2xl border border-slate-100 shadow-sm flex items-center justify-between">
+                    <div>
+                        <div class="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                            <i class="fa-regular fa-calendar text-blue-600"></i>
+                            <span>${item.date}</span>
+                        </div>
+                        <div class="text-[11px] text-slate-500 mt-1 font-mono">
+                            PA: ${item.bp} | SpO₂: ${item.spo2}% | FC: ${item.hr} bpm | Gly: ${item.glucose}
+                        </div>
+                    </div>
+                    <span class="w-7 h-7 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center text-xs">
+                        <i class="fa-solid fa-check"></i>
+                    </span>
+                </div>
+            `).join('');
+        }
+
+        function syncReportData() {
+            const now = new Date();
+            document.getElementById('report-date').textContent = now.toLocaleDateString('fr-FR');
+            document.getElementById('rep-name').textContent = patientInfo.name;
+            document.getElementById('rep-meta').textContent = `${patientInfo.age} ans / ${patientInfo.gender}`;
+            document.getElementById('rep-hr').textContent = `${currentVitals.hr} bpm`;
+            document.getElementById('rep-spo2').textContent = `${currentVitals.spo2} %`;
+            document.getElementById('rep-bp').textContent = `${currentVitals.sys}/${currentVitals.dia} mmHg`;
+            document.getElementById('rep-temp').textContent = `${currentVitals.temp} °C`;
+            document.getElementById('rep-glucose').textContent = `${currentVitals.glucose} mg/dL`;
+        }
+
+        function copyReportSummary() {
+            const text = `Rapport Cardio-Métabolique\nPatient: ${patientInfo.name}\nPouls: ${currentVitals.hr} bpm\nSpO2: ${currentVitals.spo2}%\nTension: ${currentVitals.sys}/${currentVitals.dia} mmHg\nTemp: ${currentVitals.temp}°C\nGlycémie: ${currentVitals.glucose} mg/dL`;
+            const tempInput = document.createElement('textarea');
+            tempInput.value = text;
+            document.body.appendChild(tempInput);
+            tempInput.select();
+            document.execCommand('copy');
+            document.body.removeChild(tempInput);
+            showToast("تم نسخ ملخص التقرير للحافظة", "Résumé copié dans le presse-papiers");
+        }
+    </script>
+    <script type="module" src="/lib/station.js"></script>
+</body>
+</html>

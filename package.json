@@ -1,0 +1,22 @@
+{
+  "name": "cardio-metabolic-station",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "22.x"
+  },
+  "scripts": {
+    "test": "node --test \"tests/**/*.test.js\"",
+    "build:css": "tailwindcss -c tailwind.config.cjs -i src/tailwind.css -o styles.css --minify"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.45.0",
+    "formidable": "^3.5.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.0.1",
+    "tailwindcss": "^3.4.17"
+  }
+}
