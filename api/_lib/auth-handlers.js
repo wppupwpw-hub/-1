@@ -181,7 +181,7 @@ return route({
     const step = async (name, fn) => {
       try { return await fn(); } catch (e) {
         console.error('delete_account', name, e?.code, e?.message);
-        throw new HttpError(500, name);
+        throw new HttpError(500, e?.code ? `${name}:${e.code}` : name); // رمز Postgres (مثل 42703 = عمود ناقص) غير حساس
       }
     };
     const paths = await step('reports_lookup_failed', async () => {
