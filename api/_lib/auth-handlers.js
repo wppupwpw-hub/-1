@@ -115,44 +115,62 @@ return route({
 })();
 
 const reset = (() => {
-const MIN_PASSWORD = 10;
+  const MIN_PASSWORD = 10;
+  const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  const CODE = /^\d{4,10}$/;
 
-/** طرق المصادقة داخل الرمز (claim: amr). لا نتحقق من التوقيع هنا؛ getUser أدناه يتحقق منه. */
-function amrMethods(token) {
-  try {
-    const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
-    return (payload.amr || []).map((a) => (typeof a === 'string' ? a : a?.method));
-  } catch { return []; }
-}
+  /** طرق المصادقة داخل الرمز (claim: amr). التوقيع يتحقق منه getUser. */
+  function amrMethods(token) {
+    try {
+      const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
+      return (payload.amr || []).map((a) => (typeof a === 'string' ? a : a?.method));
+    } catch { return []; }
+  }
 
-/**
- * تغيير كلمة المرور برمز الاستعادة القادم من رابط البريد.
- * نشترط أن يكون الرمز صادراً من مسار الاستعادة (amr)، فلا تكفي جلسة دخول عادية مسروقة لتغيير كلمة المرور.
- * ('otp' مقبول أيضاً لأن بعض إصدارات Supabase تُصدر رمز الاستعادة بهذه الطريقة، والتطبيق لا يوفر دخولاً بـ OTP.)
- */
-return route({
-  POST: async (req, res) => {
-    const { access_token: token, password } = req.body || {};
-    if (typeof token !== 'string' || !token || token.length > 4000) throw new HttpError(401, 'invalid_recovery');
-    if (typeof password !== 'string' || password.length < MIN_PASSWORD || password.length > 200) throw new HttpError(400, 'weak_password');
-    if (!amrMethods(token).some((m) => m === 'recovery' || m === 'otp')) throw new HttpError(401, 'invalid_recovery');
+  /**
+   * تغيير كلمة المرور بأحد مسارين:
+   *  1) { email, code, password }: رمز OTP المُرسل بالبريد (المسار الأساسي).
+   *  2) { access_token, password }: رمز رابط الاستعادة القديم (نشترط amr من مسار الاستعادة).
+   * بعد النجاح تُنهى كل الجلسات القائمة.
+   */
+  return route({
+    POST: async (req, res) => {
+      const { access_token: token, email, code, password } = req.body || {};
+      if (typeof password !== 'string' || password.length < MIN_PASSWORD || password.length > 200) throw new HttpError(400, 'weak_password');
+      const admin = getAdmin();
+      let user, sessionToken;
 
-    const admin = getAdmin();
-    const { data, error } = await admin.auth.getUser(token);
-    if (error || !data?.user) throw new HttpError(401, 'invalid_recovery');
+      if (typeof code === 'string') {
+        const cleaned = code.replace(/\s/g, '');
+        if (typeof email !== 'string' || !EMAIL.test(email.trim()) || email.length > 254) throw new HttpError(400, 'invalid_email');
+        if (!CODE.test(cleaned)) throw new HttpError(400, 'invalid_code');
+        const { data, error } = await getAnon().auth.verifyOtp({ email: email.trim(), token: cleaned, type: 'recovery' });
+        if (error || !data?.user || !data?.session) {
+          if (error?.status === 429 || /rate/i.test(error?.code || '')) throw new HttpError(429, 'rate_limited');
+          await audit(req, null, 'auth.reset_failed');
+          throw new HttpError(400, 'invalid_code');
+        }
+        user = data.user; sessionToken = data.session.access_token;
+      } else {
+        if (typeof token !== 'string' || !token || token.length > 4000) throw new HttpError(401, 'invalid_recovery');
+        if (!amrMethods(token).some((m) => m === 'recovery' || m === 'otp')) throw new HttpError(401, 'invalid_recovery');
+        const { data, error } = await admin.auth.getUser(token);
+        if (error || !data?.user) throw new HttpError(401, 'invalid_recovery');
+        user = data.user; sessionToken = token;
+      }
 
-    const { error: upErr } = await admin.auth.admin.updateUserById(data.user.id, { password });
-    if (upErr) {
-      if (upErr.code === 'weak_password') throw new HttpError(400, 'weak_password');
-      if (upErr.code === 'same_password') throw new HttpError(400, 'same_password');
-      throw upErr;
-    }
-    // نُنهي كل الجلسات القائمة: إن كان الحساب مخترقاً فلا تبقى جلسة المخترق حيّة بعد التغيير
-    try { await admin.auth.admin.signOut(token, 'global'); } catch { /* الرمز استُهلك أصلاً */ }
-    await audit(req, { user: data.user }, 'auth.password_reset');
-    send(res, 200, { ok: true });
-  },
-}, { auth: false });
+      const { error: upErr } = await admin.auth.admin.updateUserById(user.id, { password });
+      if (upErr) {
+        if (upErr.code === 'weak_password') throw new HttpError(400, 'weak_password');
+        if (upErr.code === 'same_password') throw new HttpError(400, 'same_password');
+        throw upErr;
+      }
+      // نُنهي كل الجلسات القائمة: إن كان الحساب مخترقاً فلا تبقى جلسة المخترق حيّة بعد التغيير
+      try { await admin.auth.admin.signOut(sessionToken, 'global'); } catch { /* الرمز استُهلك أصلاً */ }
+      await audit(req, { user }, 'auth.password_reset');
+      send(res, 200, { ok: true });
+    },
+  }, { auth: false });
 })();
 
 const deleteAccount = (() => {
@@ -212,6 +230,32 @@ return route({
 });
 })();
 
+const verify = (() => {
+  const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  const CODE = /^\d{4,10}$/;
+  /** تأكيد التسجيل برمز OTP المُرسل بالبريد. النجاح يُرجع جلسة (دخول مباشر) بنفس شكل login. */
+  return route({
+    POST: async (req, res) => {
+      const { email, code } = req.body || {};
+      if (typeof email !== 'string' || !EMAIL.test(email.trim()) || email.length > 254) throw new HttpError(400, 'invalid_email');
+      const cleaned = typeof code === 'string' ? code.replace(/\s/g, '') : '';
+      if (!CODE.test(cleaned)) throw new HttpError(400, 'invalid_code');
+      // 'email' هو النوع الحالي لتأكيد التسجيل؛ 'signup' للإصدارات الأقدم
+      for (const type of ['email', 'signup']) {
+        const { data, error } = await getAnon().auth.verifyOtp({ email: email.trim(), token: cleaned, type });
+        if (!error && data?.session && data?.user) {
+          await audit(req, { user: data.user }, 'auth.verify');
+          const s = data.session;
+          return send(res, 200, { access_token: s.access_token, refresh_token: s.refresh_token, expires_at: s.expires_at, user: { id: data.user.id, email: data.user.email } });
+        }
+        if (error?.status === 429 || /rate/i.test(error?.code || '')) throw new HttpError(429, 'rate_limited');
+      }
+      await audit(req, null, 'auth.verify_failed');
+      throw new HttpError(400, 'invalid_code'); // نفس الرد لكل الأسباب (خطأ/منتهٍ/غير موجود)
+    },
+  }, { auth: false });
+})();
+
 const resend = (() => {
   const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
   /** يعيد إرسال رسالة تأكيد التسجيل. الرد واحد سواء وُجد الحساب أم لا. */
@@ -236,4 +280,4 @@ const config = route({
   GET: async (req, res) => send(res, 200, { invite_required: !!process.env.SIGNUP_CODE }),
 }, { auth: false });
 
-export const handlers = { login, refresh, logout, signup, forgot, reset, resend, config, 'delete-account': deleteAccount };
+export const handlers = { login, refresh, logout, signup, verify, forgot, reset, resend, config, 'delete-account': deleteAccount };
