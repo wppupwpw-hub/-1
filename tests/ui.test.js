@@ -12,13 +12,15 @@ const windows = [];
 after(() => windows.forEach((w) => w.close()));
 const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 
-async function boot(url = 'https://station.test/') {
+async function boot(url = 'https://station.test/', inviteRequired = false, native = null) {
   const calls = [];
   const dom = new JSDOM(html, {
     runScripts: 'dangerously', url, pretendToBeVisual: true,
     beforeParse(w) {
       w.HTMLCanvasElement.prototype.getContext = () => new Proxy({}, { get: () => () => ({}), set: () => true });
       w.confirm = () => true;
+      w.__inviteRequired = inviteRequired;
+      if (native) { w.Capacitor = { isNativePlatform: () => true }; w.StationNativeBle = native; }
       w.fetch = async (path, opts = {}) => {
         const body = opts.body ? JSON.parse(opts.body) : null;
         calls.push({ path, body, auth: opts.headers?.Authorization });
@@ -26,6 +28,7 @@ async function boot(url = 'https://station.test/') {
         if (path === '/api/auth/login') return ok({ access_token: 'tok', refresh_token: 'ref', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'u1', email: 'dr@x.dz' } });
         if (path === '/api/sync') return ok({ results: body.items.map((it) => ({ client_id: it.client_id, ok: true, patient_id: 'p-1', ...(it.measurement ? { measurement_id: 'm-' + it.client_id, status: 'x' } : {}) })) });
         if (path === '/api/auth/logout') return ok({ ok: true });
+        if (path === '/api/auth/config') return ok({ invite_required: w.__inviteRequired ?? false });
         return ok({}, 404);
       };
     },
@@ -136,34 +139,37 @@ test('الخروج يمسح كل بيانات المريض المحلية', asyn
   assert.deepEqual(left, []);
 });
 
-test('التسجيل: التبديل بين الدخول والإنشاء، وطلب رمز الدعوة عند رفضه', async () => {
+test('التسجيل: يظهر رمز الدعوة منذ البداية، والنجاح ينقل إلى شاشة رمز التأكيد', async () => {
   const { w, doc, calls } = await boot();
   const btn = doc.querySelector('#view-login form button[type=submit]');
   assert.match(btn.textContent, /تسجيل الدخول/);
   doc.getElementById('btn-auth-toggle').click();
   assert.match(btn.textContent, /إنشاء حساب/);
-  assert.ok(doc.getElementById('invite-wrap').classList.contains('hidden'));
+  assert.ok(!doc.getElementById('invite-wrap').classList.contains('hidden')); // يظهر منذ البداية لا بعد الرفض
 
   doc.getElementById('login-user').value = 'new@x.dz';
   doc.getElementById('login-pass').value = 'a-long-password-1';
-  w.fetch = async (path, opts) => { calls.push({ path }); return { ok: false, status: 403, json: async () => ({ error: 'invalid_invite' }) }; };
+  w.fetch = async (path) => { calls.push({ path }); return { ok: false, status: 403, json: async () => ({ error: 'invalid_invite' }) }; };
   doc.querySelector('#view-login form').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
   await tick(40);
   assert.ok(calls.some((c) => c.path === '/api/auth/signup'));
-  assert.ok(!doc.getElementById('invite-wrap').classList.contains('hidden')); // ظهر حقل الرمز
+  assert.match(doc.getElementById('invite-label').textContent, /مطلوب/);
 
   w.fetch = async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) });
   doc.getElementById('invite-code').value = 'sesame';
   doc.querySelector('#view-login form').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
   await tick(40);
-  assert.match(btn.textContent, /تسجيل الدخول/); // عاد لوضع الدخول بعد النجاح
-  assert.equal(doc.getElementById('login-pass').value, '');
+  assert.match(btn.textContent, /تأكيد الحساب/); // انتقل لإدخال الرمز
+  assert.ok(!doc.getElementById('code-wrap').classList.contains('hidden'));
+  assert.ok(doc.getElementById('login-pass').parentElement.parentElement.classList.contains('hidden'));
+  assert.match(doc.getElementById('auth-notice').textContent, /رمز التأكيد/);
+  assert.equal(doc.getElementById('login-user').value, 'new@x.dz'); // البريد باقٍ
 });
 
 const submit = (w, doc) => doc.querySelector('#view-login form').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
 const okFetch = (calls) => async (path, opts = {}) => { calls.push({ path, body: opts.body ? JSON.parse(opts.body) : null }); return { ok: true, status: 200, json: async () => ({ ok: true }) }; };
 
-test('نسيت كلمة المرور: يخفي حقل كلمة المرور ويرسل البريد فقط', async () => {
+test('نسيت كلمة المرور: يرسل البريد ثم شاشة رمز + كلمة مرور جديدة', async () => {
   const { w, doc, calls } = await boot();
   doc.getElementById('btn-forgot').click();
   assert.ok(doc.getElementById('login-pass').parentElement.parentElement.classList.contains('hidden'));
@@ -171,9 +177,77 @@ test('نسيت كلمة المرور: يخفي حقل كلمة المرور وي
   doc.getElementById('login-user').value = 'dr@x.dz';
   w.fetch = okFetch(calls);
   submit(w, doc); await tick(40);
-  const c = calls.find((x) => x.path === '/api/auth/forgot');
-  assert.deepEqual(c.body, { email: 'dr@x.dz' });
-  assert.match(doc.querySelector('#view-login form button[type=submit]').textContent, /تسجيل الدخول/); // رجع لوضع الدخول
+  assert.deepEqual(calls.find((x) => x.path === '/api/auth/forgot').body, { email: 'dr@x.dz' });
+  // الخطوة الثانية: الرمز + كلمة المرور الجديدة
+  const btn = doc.querySelector('#view-login form button[type=submit]');
+  assert.match(btn.textContent, /تعيين كلمة المرور/);
+  assert.ok(!doc.getElementById('code-wrap').classList.contains('hidden'));
+  assert.ok(!doc.getElementById('login-pass').parentElement.parentElement.classList.contains('hidden'));
+  doc.getElementById('auth-code').value = '٤٨٢ ٩١٧'; // أرقام عربية ومسافة: تُنظَّف
+  doc.getElementById('login-pass').value = 'brand-new-password-1';
+  submit(w, doc); await tick(40);
+  assert.deepEqual(calls.find((x) => x.path === '/api/auth/reset').body, { email: 'dr@x.dz', code: '482917', password: 'brand-new-password-1' });
+  assert.match(btn.textContent, /تسجيل الدخول/); // عاد لشاشة الدخول
+});
+
+test('تأكيد الحساب بالرمز يُدخلك مباشرة', async () => {
+  const { w, doc, calls } = await boot();
+  doc.getElementById('btn-auth-toggle').click();
+  doc.getElementById('btn-have-code').click(); // لدي رمز تأكيد
+  doc.getElementById('login-user').value = 'dr@x.dz';
+  doc.getElementById('auth-code').value = '123456';
+  w.fetch = async (path, o) => {
+    calls.push({ path, body: JSON.parse(o.body) });
+    return { ok: true, status: 200, json: async () => ({ access_token: 'tok', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'u1', email: 'dr@x.dz' } }) };
+  };
+  submit(w, doc); await tick(60);
+  assert.deepEqual(calls.find((c) => c.path === '/api/auth/verify').body, { email: 'dr@x.dz', code: '123456' });
+  assert.ok(doc.getElementById('view-login').classList.contains('hidden'));
+  assert.ok(w.localStorage.getItem('station.session'));
+});
+
+test('رمز خاطئ: رسالة واضحة وبقاء في شاشة الرمز', async () => {
+  const { w, doc } = await boot();
+  doc.getElementById('btn-auth-toggle').click();
+  doc.getElementById('btn-have-code').click();
+  doc.getElementById('login-user').value = 'dr@x.dz';
+  doc.getElementById('auth-code').value = '000000';
+  w.fetch = async () => ({ ok: false, status: 400, json: async () => ({ error: 'invalid_code' }) });
+  submit(w, doc); await tick(40);
+  assert.match(doc.body.textContent, /الرمز غير صحيح/);
+  assert.match(doc.querySelector('#view-login form button[type=submit]').textContent, /تأكيد الحساب/);
+  assert.equal(w.localStorage.getItem('station.session'), null);
+});
+
+test('إعادة إرسال الرمز: ترسل البريد، وتُعطَّل 60 ثانية', async () => {
+  const { w, doc, calls } = await boot();
+  doc.getElementById('btn-auth-toggle').click();
+  doc.getElementById('login-user').value = 'dr@x.dz';
+  w.fetch = okFetch(calls);
+  const rs = doc.getElementById('btn-resend');
+  rs.click(); await tick(40);
+  assert.deepEqual(calls.find((c) => c.path === '/api/auth/resend').body, { email: 'dr@x.dz' });
+  assert.match(doc.getElementById('auth-notice').textContent, /Spam/);
+  assert.match(doc.getElementById('auth-notice').textContent, /أحدث رمز/);
+  assert.equal(rs.disabled, true);
+  assert.match(rs.textContent, /\(\d+\)/); // عدّاد
+  const n = calls.length; rs.click(); await tick(20);
+  assert.equal(calls.length, n); // لا إرسال أثناء المهلة
+});
+
+test('في شاشة الاستعادة "أعد الإرسال" يطلب رمز استعادة جديداً', async () => {
+  const { w, doc, calls } = await boot();
+  doc.getElementById('btn-forgot').click();
+  doc.getElementById('login-user').value = 'dr@x.dz';
+  w.fetch = okFetch(calls);
+  submit(w, doc); await tick(40);
+  w.localStorage.setItem('x', '1');
+  // المهلة سارية بعد الإرسال الأول؛ نتجاوزها بتقديم الزمن
+  const realNow = Date.now; Date.now = () => realNow() + 61_000;
+  doc.getElementById('btn-resend').disabled = false;
+  doc.getElementById('btn-resend').click(); await tick(40);
+  Date.now = realNow;
+  assert.equal(calls.filter((c) => c.path === '/api/auth/forgot').length, 2);
 });
 
 test('رابط الاستعادة: يُقرأ الرمز من الـ hash ويُمسح من الرابط ثم يُرسل مع كلمة المرور الجديدة', async () => {
@@ -195,4 +269,258 @@ test('رابط تأكيد البريد أو رابط منتهٍ: يُمسح ال
   assert.match(a.doc.querySelector('#view-login form button[type=submit]').textContent, /تسجيل الدخول/);
   const b = await boot('https://station.test/#error=access_denied&error_code=otp_expired');
   assert.equal(b.w.location.hash, '');
+});
+
+test('حقل الدخول يطلب البريد الإلكتروني (لا "اسم مستخدم") بالعربية والفرنسية', async () => {
+  const { w, doc } = await boot();
+  const label = () => doc.getElementById('login-user').parentElement.parentElement.querySelector('label').textContent;
+  assert.match(label(), /البريد الإلكتروني/);
+  assert.doesNotMatch(doc.body.innerHTML, /اسم المستخدم|Nom d'utilisateur/);
+  w.toggleLanguage();
+  assert.match(label(), /E-mail/);
+  assert.equal(doc.getElementById('login-user').type, 'email');
+});
+
+test('بعد نسيت كلمة المرور يظهر تنبيه ثابت بفحص مجلد Spam وفيه البريد المُدخل', async () => {
+  const { w, doc, calls } = await boot();
+  doc.getElementById('btn-forgot').click();
+  doc.getElementById('login-user').value = 'dr@x.dz';
+  w.fetch = okFetch(calls);
+  submit(w, doc); await tick(40);
+  const n = doc.getElementById('auth-notice');
+  assert.ok(!n.classList.contains('hidden'));
+  assert.match(n.textContent, /Spam/);
+  assert.match(n.textContent, /dr@x\.dz/);
+  w.toggleLanguage(); // يتبدّل نصه مع اللغة
+  assert.match(n.textContent, /courrier indésirable/i);
+  doc.getElementById('btn-auth-toggle').click(); // مغادرة الوضع تخفيه
+  assert.ok(n.classList.contains('hidden'));
+});
+
+test('التسجيل الناجح يعرض تنبيه Spam أيضاً', async () => {
+  const { w, doc, calls } = await boot();
+  doc.getElementById('btn-auth-toggle').click();
+  doc.getElementById('login-user').value = 'new@x.dz';
+  doc.getElementById('login-pass').value = 'a-long-password-1';
+  w.fetch = okFetch(calls);
+  submit(w, doc); await tick(40);
+  assert.match(doc.getElementById('auth-notice').textContent, /Spam/);
+});
+
+test('نافذة الحساب: تعرض البريد، الخروج يمسح البيانات، والحذف مشروط بكلمة المرور والتأكيد', async () => {
+  const { w, doc, calls } = await boot();
+  await login(w, doc);
+  doc.getElementById('btn-logout').click();
+  const modal = doc.getElementById('account-modal');
+  assert.ok(!modal.classList.contains('hidden'));
+  assert.equal(doc.getElementById('acc-email').textContent, 'dr@x.dz');
+
+  // الحذف: معطّل حتى تُكتب كلمة المرور ويُؤشَّر التأكيد
+  doc.getElementById('acc-delete-toggle').click();
+  const del = doc.getElementById('acc-delete-btn');
+  assert.equal(del.disabled, true);
+  doc.getElementById('acc-pass').value = 'secret'; doc.getElementById('acc-pass').dispatchEvent(new w.Event('input'));
+  assert.equal(del.disabled, true);
+  doc.getElementById('acc-confirm').checked = true; doc.getElementById('acc-confirm').dispatchEvent(new w.Event('change'));
+  assert.equal(del.disabled, false);
+
+  // كلمة مرور خاطئة (403): لا مسح محلي
+  w.localStorage.setItem('station.outbox.v1', '[]');
+  w.fetch = async (path, o) => { calls.push({ path, body: JSON.parse(o.body) }); return { ok: false, status: 403, json: async () => ({ error: 'invalid_password' }) }; };
+  del.click(); await tick(40);
+  assert.ok(w.localStorage.getItem('station.session'));
+
+  // نجاح: يُرسل كلمة المرور + confirm ويمسح كل شيء
+  w.fetch = async (path, o) => { calls.push({ path, body: JSON.parse(o.body) }); return { ok: true, status: 200, json: async () => ({ deleted: true }) }; };
+  del.click(); await tick(40);
+  const c = calls.filter((x) => x.path === '/api/auth/delete-account').pop();
+  assert.deepEqual(c.body, { password: 'secret', confirm: true });
+  assert.deepEqual(Object.keys(w.localStorage).filter((k) => k.startsWith('station.')), []);
+});
+
+test('نافذة الحساب: زر تسجيل الخروج يمسح الجلسة', async () => {
+  const { w, doc } = await boot();
+  await login(w, doc);
+  w.reload = () => {};
+  doc.getElementById('btn-logout').click();
+  doc.getElementById('acc-logout').click();
+  await tick(60);
+  assert.equal(w.localStorage.getItem('station.session'), null);
+});
+
+
+test('دخول بحساب غير مؤكَّد: يُنقل لشاشة إدخال الرمز مع رسالة واضحة', async () => {
+  const { w, doc } = await boot();
+  doc.getElementById('login-user').value = 'dr@x.dz';
+  doc.getElementById('login-pass').value = 'secret';
+  w.fetch = async () => ({ ok: false, status: 403, json: async () => ({ error: 'email_not_confirmed' }) });
+  submit(w, doc); await tick(40);
+  assert.match(doc.getElementById('auth-notice').textContent, /غير مؤكَّد/);
+  assert.ok(!doc.getElementById('code-wrap').classList.contains('hidden'));
+  assert.ok(!doc.getElementById('btn-resend').classList.contains('hidden'));
+  assert.equal(doc.getElementById('login-user').value, 'dr@x.dz');
+});
+
+test('رابط قديم منتهٍ في الـ hash: يرشد لطلب رمز جديد', async () => {
+  const { w, doc } = await boot('https://station.test/#error=access_denied&error_code=otp_expired');
+  assert.equal(w.location.hash, '');
+  assert.match(doc.getElementById('auth-notice').textContent, /رمزاً جديداً/);
+  assert.ok(!doc.getElementById('btn-resend').classList.contains('hidden'));
+});
+
+test('فشل حذف الحساب يُظهر رمز الخطوة الفاشلة', async () => {
+  const { w, doc } = await boot();
+  await login(w, doc);
+  doc.getElementById('btn-logout').click();
+  doc.getElementById('acc-delete-toggle').click();
+  doc.getElementById('acc-pass').value = 'secret'; doc.getElementById('acc-pass').dispatchEvent(new w.Event('input'));
+  doc.getElementById('acc-confirm').checked = true; doc.getElementById('acc-confirm').dispatchEvent(new w.Event('change'));
+  w.fetch = async () => ({ ok: false, status: 500, json: async () => ({ error: 'user_delete_failed' }) });
+  doc.getElementById('acc-delete-btn').click(); await tick(40);
+  assert.match(doc.body.textContent, /user_delete_failed/);
+  assert.ok(w.localStorage.getItem('station.session')); // لا مسح محلي عند الفشل
+});
+
+test('رمز الدعوة ظاهر منذ فتح نموذج التسجيل، واختياري حين لا يطلبه الخادم', async () => {
+  const { doc } = await boot();
+  await tick(30);
+  assert.ok(doc.getElementById('invite-wrap').classList.contains('hidden')); // في وضع الدخول مخفي
+  doc.getElementById('btn-auth-toggle').click();
+  const wrap = doc.getElementById('invite-wrap');
+  assert.ok(!wrap.classList.contains('hidden'));
+  assert.match(doc.getElementById('invite-label').textContent, /اختياري/);
+  assert.equal(doc.getElementById('invite-code').required, false);
+});
+
+test('إن كان الخادم يشترط الرمز يظهر الحقل مطلوباً قبل أي محاولة', async () => {
+  const { w, doc } = await boot(undefined, true);
+  await tick(30);
+  doc.getElementById('btn-auth-toggle').click();
+  assert.match(doc.getElementById('invite-label').textContent, /مطلوب/);
+  assert.equal(doc.getElementById('invite-code').required, true);
+});
+
+test('تبديل اللغة يغيّر النصوص فقط ويُبقي الاتجاه RTL', async () => {
+  const { w, doc } = await boot();
+  const root = doc.documentElement;
+  assert.equal(root.dir, 'rtl');
+  w.toggleLanguage();
+  assert.equal(root.lang, 'fr');
+  assert.equal(root.dir, 'rtl'); // لا انقلاب
+  assert.match(doc.getElementById('btn-forgot').textContent, /oublié/);
+  w.toggleLanguage();
+  assert.equal(root.lang, 'ar'); assert.equal(root.dir, 'rtl');
+});
+
+test('زر اللغة يسمّي اللغة الهدف كاملة، والنصوص الثابتة لا تجمع لغتين', async () => {
+  const { w, doc } = await boot();
+  const active = () => (doc.getElementById('seg-ar').getAttribute('aria-current') === 'true' ? 'ar' : 'fr');
+  assert.equal(active(), 'ar');
+  assert.doesNotMatch(doc.getElementById('btn-upload-pdf').textContent, /Envoyer/);
+  w.toggleLanguage();
+  assert.equal(active(), 'fr');
+  assert.match(doc.getElementById('btn-upload-pdf').textContent, /Envoyer le rapport/);
+  assert.doesNotMatch(doc.getElementById('btn-upload-pdf').textContent, /السحابة/);
+  assert.equal(doc.querySelector('[onclick="newPatient()"] span').textContent, 'Nouveau patient');
+  w.toggleLanguage();
+  assert.equal(active(), 'ar');
+});
+
+test('زر اللغة يعرض الخيارين معاً ويميّز الحالي بصرياً', async () => {
+  const { w, doc } = await boot();
+  const btn = doc.getElementById('seg-ar').closest('button');
+  assert.match(btn.textContent, /عربية/); assert.match(btn.textContent, /Français/);
+  assert.match(doc.getElementById('seg-ar').className, /bg-white/);
+  assert.doesNotMatch(doc.getElementById('seg-fr').className, /bg-white/);
+  w.toggleLanguage();
+  assert.match(doc.getElementById('seg-fr').className, /bg-white/);
+  assert.doesNotMatch(doc.getElementById('seg-ar').className, /bg-white/);
+});
+
+test('رابط "لم تصلني رسالة التأكيد" مخفي في شاشة الدخول العادية وظاهر في إنشاء الحساب', async () => {
+  const { doc } = await boot();
+  const rs = doc.getElementById('btn-resend');
+  assert.ok(rs.classList.contains('hidden'));
+  doc.getElementById('btn-auth-toggle').click();
+  assert.ok(!rs.classList.contains('hidden'));
+  doc.getElementById('btn-auth-toggle').click();
+  assert.ok(rs.classList.contains('hidden'));
+});
+
+function vitalsFrame({ hr = 0, spo2 = 0, sys = 0, dia = 0, quality = 90 } = {}) {
+  const dv = new DataView(new ArrayBuffer(16));
+  dv.setUint8(0, 1); dv.setUint8(1, 0b00000111); // HR + SpO2 + BP
+  dv.setUint16(2, hr, true); dv.setUint8(4, spo2); dv.setUint16(5, sys, true); dv.setUint16(7, dia, true); dv.setUint8(13, quality);
+  return dv;
+}
+const mockBle = () => {
+  const m = { calls: [], notify: {}, writes: [], onDisc: null };
+  m.initialize = async () => m.calls.push('initialize');
+  m.requestDevice = async (o) => { m.calls.push(['requestDevice', o]); return { deviceId: 'AA:BB' }; };
+  m.connect = async (id, cb) => { m.calls.push(['connect', id]); m.onDisc = cb; };
+  m.disconnect = async (id) => { m.calls.push(['disconnect', id]); };
+  m.startNotifications = async (id, s, c, cb) => { m.calls.push(['notify', c]); m.notify[c] = cb; };
+  m.write = async (id, s, c, v) => { m.writes.push([...new Uint8Array(v.buffer, v.byteOffset, v.byteLength)]); };
+  return m;
+};
+
+test('التطبيق الأصلي: يتصل عبر الإضافة (بلا navigator.bluetooth) ويستقبل القياسات', async () => {
+  const ble = mockBle();
+  const { w, doc } = await boot(undefined, false, ble);
+  await login(w, doc);
+  assert.equal(w.navigator.bluetooth, undefined); // WebView لا يملكها
+  await w.connectDevice(); await tick(30);
+  assert.deepEqual(ble.calls[0], 'initialize');
+  assert.equal(ble.calls.find((c) => c[0] === 'requestDevice')[1].namePrefix, 'ESP32-S3-Cardio');
+  assert.ok(ble.calls.some((c) => c[0] === 'connect' && c[1] === 'AA:BB'));
+  assert.equal(Object.keys(ble.notify).length, 2); // vitals + ecg
+  // بدء القياس يرسل 0x01 لخاصية التحكم
+  await w.toggleMeasurement(); await tick(20);
+  assert.deepEqual(ble.writes.at(-1), [1]);
+  // إطار قياسات يصل من الجهاز فيظهر في الشاشة
+  const vitalsCb = ble.notify['7c3a0002-5f1e-4c8b-9a52-3d1f6b0a8e10'];
+  vitalsCb(vitalsFrame({ hr: 74, spo2: 97, sys: 121, dia: 79 }));
+  assert.equal(doc.getElementById('val-hr').textContent, '74');
+  assert.equal(doc.getElementById('val-bp').textContent, '121/79');
+  // إيقاف
+  await w.toggleMeasurement(); await tick(20);
+  assert.deepEqual(ble.writes.at(-1), [0]);
+});
+
+test('التطبيق الأصلي: إشارة ضعيفة لا تُحدّث القيم، وانقطاع الاتصال يُحدّث الواجهة مرة واحدة', async () => {
+  const ble = mockBle();
+  const { w, doc } = await boot(undefined, false, ble);
+  await login(w, doc);
+  await w.connectDevice(); await tick(30);
+  await w.toggleMeasurement(); await tick(20);
+  ble.notify['7c3a0002-5f1e-4c8b-9a52-3d1f6b0a8e10'](vitalsFrame({ hr: 200, spo2: 50, quality: 10 }));
+  assert.equal(doc.getElementById('val-hr').textContent, '--');
+  ble.onDisc('AA:BB'); ble.onDisc('AA:BB'); // حدثان
+  await tick(10);
+  assert.equal((doc.body.textContent.match(/انقطع الاتصال بالجهاز/g) || []).length, 1);
+  assert.equal(doc.getElementById('ecg-live-badge').style.display, 'none');
+});
+
+test('التطبيق الأصلي: إلغاء اختيار الجهاز لا يُظهر خطأً، وفشل الإشعارات يفصل الاتصال', async () => {
+  const ble = mockBle();
+  ble.requestDevice = async () => { throw new Error('requestDevice cancelled'); };
+  let ctx = await boot(undefined, false, ble);
+  await login(ctx.w, ctx.doc);
+  await ctx.w.connectDevice(); await tick(30);
+  assert.doesNotMatch(ctx.doc.body.textContent, /فشل الاتصال بالجهاز/);
+
+  const ble2 = mockBle();
+  ble2.startNotifications = async () => { throw new Error('gatt failure'); };
+  ctx = await boot(undefined, false, ble2);
+  await login(ctx.w, ctx.doc);
+  await ctx.w.connectDevice(); await tick(30);
+  assert.match(ctx.doc.body.textContent, /فشل الاتصال بالجهاز/);
+  assert.ok(ble2.calls.some((c) => c[0] === 'disconnect')); // لا اتصال نصف مكتمل
+});
+
+test('في المتصفح العادي بلا Bluetooth: رسالة عدم الدعم (لا تغيير في السلوك القديم)', async () => {
+  const { w, doc } = await boot();
+  await login(w, doc);
+  await w.connectDevice(); await tick(20);
+  assert.match(doc.body.textContent, /لا يدعم Bluetooth/);
 });

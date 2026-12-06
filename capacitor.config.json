@@ -1,0 +1,23 @@
+{
+  "appId": "com.healthtoall.cardiostation",
+  "appName": "Cardio-Station",
+  "webDir": "www",
+  "server": {
+    "url": "https://health-to-all.vercel.app",
+    "cleartext": false,
+    "allowNavigation": ["health-to-all.vercel.app"]
+  },
+  "android": {
+    "allowMixedContent": false
+  },
+  "plugins": {
+    "BluetoothLe": {
+      "displayStrings": {
+        "scanning": "جارٍ البحث عن الجهاز…",
+        "cancel": "إلغاء",
+        "availableDevices": "الأجهزة المتاحة",
+        "noDeviceFound": "لم يُعثر على جهاز"
+      }
+    }
+  }
+}

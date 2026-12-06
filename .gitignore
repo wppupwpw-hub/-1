@@ -1,5 +1,8 @@
+node_modules/
 .env
 .env.*
-node_modules/
-__pycache__/
-*.pyc
+!.env.example
+.vercel/
+android/
+*.apk
+*.aab

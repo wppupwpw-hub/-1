@@ -8,13 +8,18 @@
   },
   "scripts": {
     "test": "node --test \"tests/**/*.test.js\"",
-    "build:css": "tailwindcss -c tailwind.config.cjs -i src/tailwind.css -o styles.css --minify"
+    "build:css": "tailwindcss -c tailwind.config.cjs -i src/tailwind.css -o styles.css --minify",
+    "build:native-ble": "esbuild lib/ble-native.js --bundle --format=iife --minify --target=es2020 --outfile=lib/ble-native.bundle.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0",
     "formidable": "^3.5.1"
   },
   "devDependencies": {
+    "@capacitor-community/bluetooth-le": "^8.4.0",
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/cli": "^8.6.3",
+    "@capacitor/core": "^8.6.3",
     "esbuild": "^0.28.2",
     "jsdom": "^31.0.1",
     "tailwindcss": "^3.4.17"
