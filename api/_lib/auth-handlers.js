@@ -13,6 +13,10 @@ return route({
       throw new HttpError(400, 'invalid_credentials_format');
     }
     const { data, error } = await getAnon().auth.signInWithPassword({ email: email.trim(), password });
+    if (error?.code === 'email_not_confirmed') {
+      // Supabase يتحقق من كلمة المرور قبل هذا الخطأ، فلا يكشف وجود حساب لمن لا يعرفها
+      throw new HttpError(403, 'email_not_confirmed');
+    }
     if (error || !data?.session) {
       await audit(req, null, 'auth.login_failed');
       throw new HttpError(401, 'invalid_credentials'); // نفس الرد لكل الأسباب كي لا نكشف وجود الحساب
@@ -172,20 +176,64 @@ return route({
     }
 
     const admin = getAdmin();
-    const { data: reports, error } = await admin.from('reports').select('storage_path').eq('owner_id', ctx.user.id);
-    if (error) throw error;
-    const paths = reports.map((r) => r.storage_path);
-    for (let i = 0; i < paths.length; i += 100) {
-      const { error: rmErr } = await admin.storage.from(REPORTS_BUCKET).remove(paths.slice(i, i + 100));
-      if (rmErr) throw rmErr;
-    }
-
-    await audit(req, ctx, 'account.delete', 'user', ctx.user.id, { reports_removed: paths.length });
-    const { error: delErr } = await admin.auth.admin.deleteUser(ctx.user.id);
-    if (delErr) throw delErr;
+    const uid = ctx.user.id;
+    // لكل خطوة رمز خطأ خاص كي نعرف أين فشل الحذف؛ التفاصيل الكاملة في سجلات Vercel
+    const step = async (name, fn) => {
+      try { return await fn(); } catch (e) {
+        console.error('delete_account', name, e?.code, e?.message);
+        throw new HttpError(500, name);
+      }
+    };
+    const paths = await step('reports_lookup_failed', async () => {
+      const { data, error } = await admin.from('reports').select('storage_path').eq('owner_id', uid);
+      if (error) throw error;
+      return data.map((r) => r.storage_path);
+    });
+    await step('storage_cleanup_failed', async () => {
+      for (let i = 0; i < paths.length; i += 100) {
+        const { error } = await admin.storage.from(REPORTS_BUCKET).remove(paths.slice(i, i + 100));
+        if (error) throw error;
+      }
+    });
+    // حذف صريح بالترتيب: لا نعتمد على CASCADE وحده
+    await step('data_cleanup_failed', async () => {
+      for (const table of ['reports', 'measurements', 'patients']) {
+        const { error } = await admin.from(table).delete().eq('owner_id', uid);
+        if (error) throw error;
+      }
+    });
+    await audit(req, ctx, 'account.delete', 'user', uid, { reports_removed: paths.length });
+    await step('user_delete_failed', async () => {
+      const { error } = await admin.auth.admin.deleteUser(uid);
+      if (error) throw error;
+    });
     send(res, 200, { deleted: true });
   },
 });
 })();
 
-export const handlers = { login, refresh, logout, signup, forgot, reset, 'delete-account': deleteAccount };
+const resend = (() => {
+  const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  /** يعيد إرسال رسالة تأكيد التسجيل. الرد واحد سواء وُجد الحساب أم لا. */
+  return route({
+    POST: async (req, res) => {
+      const { email } = req.body || {};
+      if (typeof email !== 'string' || !EMAIL.test(email.trim()) || email.length > 254) throw new HttpError(400, 'invalid_email');
+      const { error } = await getAnon().auth.resend({ type: 'signup', email: email.trim() });
+      if (error) {
+        if (error.status === 429 || /rate/i.test(error.code || '')) throw new HttpError(429, 'rate_limited');
+        console.error('resend_failed', error.code, error.message);
+        throw new HttpError(502, 'email_send_failed');
+      }
+      await audit(req, null, 'auth.resend');
+      send(res, 200, { ok: true });
+    },
+  }, { auth: false });
+})();
+
+/** إعدادات عامة يحتاجها نموذج التسجيل قبل الإرسال (هل رمز الدعوة مطلوب؟). لا أسرار فيها. */
+const config = route({
+  GET: async (req, res) => send(res, 200, { invite_required: !!process.env.SIGNUP_CODE }),
+}, { auth: false });
+
+export const handlers = { login, refresh, logout, signup, forgot, reset, resend, config, 'delete-account': deleteAccount };
