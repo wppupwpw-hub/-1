@@ -45,6 +45,9 @@ jobs:
         continue-on-error: true
         run: npx --yes @capacitor/assets generate --android --assetPath assets
 
+      - name: أيقونة متجهية وشاشة افتتاحية حادّة (بدل PNG الذي يتضبّب عند التكبير)
+        run: python3 native/apply-android-branding.py
+
       - name: رقم الإصدار (يرتفع مع كل بناء كي يُثبَّت فوق السابق)
         run: |
           sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/; s/versionName \"1.0\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle

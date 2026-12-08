@@ -1,5 +1,5 @@
 // Service Worker: يجعل التطبيق يعمل دون اتصال بعد أول تحميل. لا يخزّن /api أبداً (بيانات مرضى).
-const VERSION = 'v3';
+const VERSION = 'v4';
 const SHELL = `station-shell-${VERSION}`;
 const RUNTIME = `station-rt-${VERSION}`;
 const SHELL_URLS = ['/', '/index.html', '/styles.css', '/lib/station.js', '/lib/validation.js', '/lib/ble-parsers.js', '/manifest.webmanifest', '/icon.svg',
