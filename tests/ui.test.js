@@ -447,12 +447,18 @@ test('رابط "لم تصلني رسالة التأكيد" مخفي في شاش�
   assert.ok(rs.classList.contains('hidden'));
 });
 
-function vitalsFrame({ hr = 0, spo2 = 0, sys = 0, dia = 0, quality = 90 } = {}) {
+function vitalsFrame({ hr = 0, spo2 = 0, sys = 0, dia = 0, quality = 90, flags = 0b111, temp = 0 } = {}) {
   const dv = new DataView(new ArrayBuffer(16));
-  dv.setUint8(0, 1); dv.setUint8(1, 0b00000111); // HR + SpO2 + BP
-  dv.setUint16(2, hr, true); dv.setUint8(4, spo2); dv.setUint16(5, sys, true); dv.setUint16(7, dia, true); dv.setUint8(13, quality);
+  dv.setUint8(0, 1); dv.setUint8(1, flags);
+  dv.setUint16(2, hr, true); dv.setUint8(4, spo2); dv.setUint16(5, sys, true); dv.setUint16(7, dia, true); dv.setUint16(9, temp, true); dv.setUint8(13, quality);
   return dv;
 }
+const statusFrame = ({ flags = 0, battery = 80, bp = 0, err = 0 } = {}) => {
+  const dv = new DataView(new ArrayBuffer(8));
+  dv.setUint8(0, 1); dv.setUint8(1, flags); dv.setUint8(2, battery); dv.setUint8(3, bp); dv.setUint8(4, err);
+  return dv;
+};
+const VITALS = '7c3a0002-5f1e-4c8b-9a52-3d1f6b0a8e10', STATUS = '7c3a0005-5f1e-4c8b-9a52-3d1f6b0a8e10';
 const mockBle = () => {
   const m = { calls: [], notify: {}, writes: [], onDisc: null };
   m.initialize = async () => m.calls.push('initialize');
@@ -473,7 +479,7 @@ test('التطبيق الأصلي: يتصل عبر الإضافة (بلا naviga
   assert.deepEqual(ble.calls[0], 'initialize');
   assert.equal(ble.calls.find((c) => c[0] === 'requestDevice')[1].namePrefix, 'ESP32-S3-Cardio');
   assert.ok(ble.calls.some((c) => c[0] === 'connect' && c[1] === 'AA:BB'));
-  assert.equal(Object.keys(ble.notify).length, 2); // vitals + ecg
+  assert.equal(Object.keys(ble.notify).length, 3); // vitals + ecg + status
   // بدء القياس يرسل 0x01 لخاصية التحكم
   await w.toggleMeasurement(); await tick(20);
   assert.deepEqual(ble.writes.at(-1), [1]);
@@ -523,4 +529,198 @@ test('في المتصفح العادي بلا Bluetooth: رسالة عدم ال�
   await login(w, doc);
   await w.connectDevice(); await tick(20);
   assert.match(doc.body.textContent, /لا يدعم Bluetooth/);
+});
+
+async function nativeSession(setup = true) {
+  const ble = mockBle();
+  const ctx = await boot(undefined, false, ble);
+  await login(ctx.w, ctx.doc);
+  if (setup) setPatient(ctx.w, ctx.doc);
+  await tick(60);
+  await ctx.w.connectDevice(); await tick(30);
+  return { ...ctx, ble };
+}
+const syncedMeasurement = (calls) => calls.filter((c) => c.path === '/api/sync').flatMap((c) => c.body.items).find((i) => i.measurement)?.measurement;
+
+test('إدخال يدوي: السكر بـ g/L يتحوّل لـ mg/dL، والحرارة اليدوية تُصنَّف، وكلاهما معلَّم يدوياً حتى المزامنة', async () => {
+  const { w, doc, calls } = await boot();
+  await login(w, doc); setPatient(w, doc);
+  doc.getElementById('pen-glu').click();
+  assert.ok(!doc.getElementById('manual-modal').classList.contains('hidden'));
+  doc.getElementById('man-glu').value = '0,95'; doc.getElementById('man-glu-unit').value = 'gl';
+  doc.getElementById('man-temp').value = '38.4';
+  doc.getElementById('man-save').click();
+  assert.equal(doc.getElementById('val-glucose').textContent, '95');
+  assert.equal(doc.getElementById('val-temp').textContent, '38.4');
+  assert.match(doc.getElementById('st-temp').textContent, /حمّى/);
+  assert.match(doc.getElementById('st-temp').textContent, /يدوي/);
+  assert.match(doc.getElementById('st-glucose').textContent, /يدوي/);
+  w.eval('Object.assign(currentVitals,{hr:72})');
+  w.saveCurrentExam(); await tick(80);
+  const m = syncedMeasurement(calls);
+  assert.equal(m.glucose, 95); assert.equal(m.temp_site, 'core');
+  assert.deepEqual(m.sources, { glucose: 'manual', temp: 'manual' });
+  assert.match(doc.getElementById('rep-glucose').textContent, /يدوي/);
+  assert.match(doc.getElementById('rep-concl-title').textContent, /خارج النطاق/); // الحمّى ظهرت في الخلاصة
+});
+
+test('إدخال يدوي: قيم خارج المدى تُرفض، و"مسح اليدوي" يعيد الخانات فارغة', async () => {
+  const { w, doc } = await boot();
+  await login(w, doc);
+  doc.getElementById('pen-temp').click();
+  doc.getElementById('man-temp').value = '99'; doc.getElementById('man-save').click();
+  assert.equal(doc.getElementById('val-temp').textContent, '--');
+  assert.match(doc.body.textContent, /الحرارة خارج المدى/);
+  doc.getElementById('man-temp').value = '36.8'; doc.getElementById('man-glu').value = '٩٢'; // أرقام عربية-هندية
+  doc.getElementById('man-save').click();
+  assert.equal(doc.getElementById('val-glucose').textContent, '92');
+  doc.getElementById('pen-glu').click(); doc.getElementById('man-clear').click();
+  assert.equal(doc.getElementById('val-glucose').textContent, '--');
+  assert.equal(doc.getElementById('val-temp').textContent, '--');
+});
+
+test('حرارة الجلد من الجهاز: تُعرض بعنوانها ولا تُصنَّف ولا تُحرج الحالة، وتُحفظ كـ skin', async () => {
+  const { w, doc, ble, calls } = await nativeSession();
+  await w.toggleMeasurement(); await tick(20);
+  ble.notify[VITALS](vitalsFrame({ flags: 0b1001, hr: 72, temp: 3380 })); // HR + TEMP بلا TEMP_CORE
+  assert.equal(doc.getElementById('val-temp').textContent, '33.8');
+  assert.equal(doc.getElementById('lbl-temp').textContent, 'حرارة الجلد');
+  assert.match(doc.getElementById('st-temp').textContent, /غير مصنّفة/);
+  assert.doesNotMatch(doc.getElementById('st-temp').textContent, /انخفاض|hypo/i); // لم تُصنَّف "انخفاض حرارة"
+  w.saveCurrentExam(); await tick(80);
+  assert.equal(syncedMeasurement(calls).temp_site, 'skin');
+  assert.match(doc.getElementById('rep-st-temp').textContent, /غير مصنّفة/);
+  assert.match(doc.getElementById('rep-concl-title').textContent, /ضمن النطاق/);
+  assert.match(doc.getElementById('rep-temp').textContent, /جلد/);
+});
+
+test('حرارة معايَرة من الجهاز (TEMP_CORE) تُصنَّف، واليدوية لا يكتب عليها الجهاز', async () => {
+  const { w, doc, ble } = await nativeSession();
+  await w.toggleMeasurement(); await tick(20);
+  ble.notify[VITALS](vitalsFrame({ flags: 0b101001, temp: 3850 })); // TEMP + TEMP_CORE (+HR=0 غير مرفوع)
+  assert.equal(doc.getElementById('lbl-temp').textContent, 'الحرارة');
+  assert.match(doc.getElementById('st-temp').textContent, /حمّى/);
+  // إدخال يدوي ثم إطار جديد من الجهاز: تبقى اليدوية
+  doc.getElementById('pen-temp').click(); doc.getElementById('man-temp').value = '37.0'; doc.getElementById('man-save').click();
+  ble.notify[VITALS](vitalsFrame({ flags: 0b1000, temp: 3380 }));
+  assert.equal(doc.getElementById('val-temp').textContent, '37.0');
+});
+
+test('حالة الجهاز: البطارية والتحذيرات تظهر في بطاقة الجهاز', async () => {
+  const { doc, ble } = await nativeSession();
+  assert.equal(doc.getElementById('device-info').textContent, 'متصل');
+  ble.notify[STATUS](statusFrame({ battery: 12, flags: 0b10 })); // أقطاب منفصلة
+  const info = doc.getElementById('device-info').textContent;
+  assert.match(info, /12%/); assert.match(info, /الأقطاب غير ملامسة/);
+  assert.match(doc.getElementById('device-info').className, /amber/); // بطارية منخفضة + تحذير
+  assert.equal(doc.getElementById('device-name').textContent, 'ESP32-S3-Cardio');
+});
+
+test('السلامة: لا بدء قياس أثناء الشحن، وإن بدأ الشحن أثناء القياس يُوقَف تلقائياً', async () => {
+  const { w, doc, ble } = await nativeSession();
+  ble.notify[STATUS](statusFrame({ flags: 0b1 })); // يشحن
+  const before = ble.writes.length;
+  await w.toggleMeasurement(); await tick(20);
+  assert.equal(ble.writes.length, before); // لم يُرسل شيء
+  assert.match(doc.body.textContent, /افصل الشاحن قبل بدء القياس/);
+  ble.notify[STATUS](statusFrame({ flags: 0 }));
+  await w.toggleMeasurement(); await tick(20);
+  assert.deepEqual(ble.writes.at(-1), [1]);
+  ble.notify[STATUS](statusFrame({ flags: 0b1 })); // شحن أثناء القياس
+  await tick(20);
+  assert.deepEqual(ble.writes.at(-1), [0]); // أُرسل إيقاف
+  assert.match(doc.body.textContent, /أُوقف القياس/);
+});
+
+test('قياس الضغط: أمر مستقل (0x02) وحالة النفخ، والقيمة تصل خارج تسجيل ECG', async () => {
+  const { w, doc, ble } = await nativeSession(false);
+  const btn = doc.getElementById('btn-bp-start');
+  ble.notify[STATUS](statusFrame());
+  assert.ok(!btn.classList.contains('hidden'));
+  assert.match(btn.textContent, /قياس الضغط/);
+  btn.click(); await tick(20);
+  assert.deepEqual(ble.writes.at(-1), [2]);
+  ble.notify[STATUS](statusFrame({ bp: 1 }));
+  assert.match(doc.getElementById('bp-state').textContent, /نفخ الكفة/);
+  assert.match(btn.textContent, /إلغاء/);
+  // أثناء النفخ لا يبدأ ECG
+  const n = ble.writes.length;
+  await w.toggleMeasurement(); await tick(20);
+  assert.equal(ble.writes.length, n);
+  assert.match(doc.body.textContent, /انتظر انتهاء قياس الضغط/);
+  btn.click(); await tick(20);
+  assert.deepEqual(ble.writes.at(-1), [3]); // إلغاء
+  // النتيجة: حالة DONE + إطار فيه الضغط، دون أن يكون ECG يسجّل
+  ble.notify[STATUS](statusFrame({ bp: 3 }));
+  ble.notify[VITALS](vitalsFrame({ flags: 0b100, sys: 118, dia: 76, quality: 0 })); // الجودة 0 لا تحجب الضغط
+  assert.equal(doc.getElementById('val-bp').textContent, '118/76');
+});
+
+test('قياس الضغط يُمنع أثناء تسجيل ECG', async () => {
+  const { w, doc, ble } = await nativeSession(false);
+  ble.notify[STATUS](statusFrame());
+  await w.toggleMeasurement(); await tick(20);
+  const n = ble.writes.length;
+  doc.getElementById('btn-bp-start').click(); await tick(20);
+  assert.equal(ble.writes.length, n);
+  assert.equal(doc.getElementById('btn-bp-start').disabled, true);
+});
+
+test('معرّف المريض يُرسَل للجهاز قبل البدء (SET_PATIENT = 0x10 + 16 بايت)', async () => {
+  const { w, ble } = await nativeSession(true);
+  const uuid = JSON.parse(w.localStorage.getItem('station.patient')).client_id.replace(/-/g, '');
+  await w.toggleMeasurement(); await tick(20);
+  const [ref, start] = ble.writes.slice(-2);
+  assert.equal(ref.length, 17); assert.equal(ref[0], 0x10);
+  assert.equal(ref.slice(1).map((b) => b.toString(16).padStart(2, '0')).join(''), uuid);
+  assert.deepEqual(start, [1]);
+});
+
+test('أجهزة 4G: عرض القائمة، إنشاء جهاز مع إظهار المفتاح مرة، وإلغاؤه', async () => {
+  const { w, doc, calls } = await boot();
+  await login(w, doc);
+  let list = [{ id: 'd1', name: '<b>جهاز 1</b>', created_at: '2026-12-01T10:00:00Z', last_seen_at: null, revoked_at: null }];
+  w.fetch = async (path, o = {}) => {
+    calls.push({ path, method: o.method ?? 'GET', body: o.body ? JSON.parse(o.body) : null });
+    const ok = (data, status = 200) => ({ ok: status < 400, status, json: async () => data });
+    if (path === '/api/devices' && (o.method ?? 'GET') === 'GET') return ok({ data: list });
+    if (path === '/api/devices' && o.method === 'POST') { list = [...list, { id: 'd2', name: JSON.parse(o.body).name, last_seen_at: null, revoked_at: null }]; return ok({ data: { id: 'd2', name: 'x', token: 'd2.dk_secret' } }, 201); }
+    if (path.startsWith('/api/devices?id=') && o.method === 'DELETE') { list = list.map((d) => (d.id === 'd1' ? { ...d, revoked_at: 'now' } : d)); return ok({ revoked: true }); }
+    return ok({});
+  };
+  doc.getElementById('btn-logout').click(); await tick(40);
+  const ul = doc.getElementById('acc-dev-list');
+  assert.equal(ul.children.length, 1);
+  assert.equal(ul.querySelector('b'), null); // الاسم نص لا HTML
+  assert.match(ul.textContent, /<b>جهاز 1<\/b>/);
+  doc.getElementById('acc-dev-add').click();
+  doc.getElementById('acc-dev-name').value = 'ESP32 غرفة 2';
+  doc.getElementById('acc-dev-create').click(); await tick(60);
+  assert.equal(doc.getElementById('acc-dev-token-val').textContent, 'd2.dk_secret');
+  assert.ok(!doc.getElementById('acc-dev-token').classList.contains('hidden'));
+  assert.equal(ul.children.length, 2);
+  w.confirm = () => true;
+  ul.querySelector('button').click(); await tick(60);
+  assert.ok(calls.some((c) => c.method === 'DELETE' && c.path === '/api/devices?id=d1'));
+  assert.match(ul.textContent, /ملغى/);
+  // إعادة فتح النافذة تخفي المفتاح القديم
+  doc.getElementById('acc-close').click(); doc.getElementById('btn-logout').click(); await tick(40);
+  assert.ok(doc.getElementById('acc-dev-token').classList.contains('hidden'));
+});
+
+test('السجل: قياسات 4G القادمة من الخادم تُدمج دون تكرار وتُعلَّم 4G', async () => {
+  const { w, doc, calls } = await boot();
+  await login(w, doc); setPatient(w, doc); await tick(80); // تتم مزامنة المريض فتُعرف هويته على الخادم (p-1)
+  w.eval('Object.assign(currentVitals,{hr:70,spo2:97})'); w.saveCurrentExam(); await tick(80);
+  const mine = syncedMeasurement(calls);
+  assert.ok(mine);
+  const localId = calls.filter((c) => c.path === '/api/sync').flatMap((c) => c.body.items).find((i) => i.measurement).client_id;
+  w.fetch = async (path) => ({ ok: true, status: 200, json: async () => ({ data: [
+    { id: 'x1', client_id: localId, measured_at: new Date().toISOString(), hr: 70, status: 'normal' },            // موجود محلياً: يُتجاهل
+    { id: 'x2', client_id: 'dev:d1:7', measured_at: new Date(Date.now() - 3600e3).toISOString(), hr: 66, spo2: 96, temp: 33.5, temp_site: 'skin', status: 'normal', source: 'device_4g', sources: {} },
+  ] }) });
+  w.dispatchEvent(new w.Event('online')); await tick(80);
+  assert.equal(doc.getElementById('history-count').textContent, '2');
+  assert.match(doc.getElementById('history-list').textContent, /4G/);
+  assert.match(doc.getElementById('history-list').textContent, /FC 66/);
 });

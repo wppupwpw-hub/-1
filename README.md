@@ -8,17 +8,18 @@ index.html, styles.css, sw.js, manifest.webmanifest   الواجهة (PWA)
 lib/validation.js     العتبات والتحقق (مشتركة بين الواجهة والخادم)
 lib/ble-parsers.js    بروتوكول BLE   (docs/BLE-PROTOCOL.md)
 lib/station.js        مصادقة، مزامنة Offline-First، BLE، تقرير، PDF
-api/                  health, auth/{signup,login,refresh,logout,forgot,reset}, patients, measurements, sync, reports/*
+api/                  health, patients, measurements, sync, devices (تسجيل أجهزة 4G), ingest (رفع الجهاز المباشر), reports/*, auth/[action].js (دالة واحدة لكل المصادقة؛ المنطق في api/_lib/auth-handlers.js), patients, measurements, sync, reports/*
 supabase/schema.sql   الجداول + RLS + سجل التدقيق + حاوية التقارير الخاصة
-tests/                32 اختباراً (التحقق، BLE، المسارات، الواجهة على jsdom)
+tests/                93 اختباراً (التحقق، BLE، المسارات، الواجهة على jsdom)
 ```
 
 ## التشغيل
-1. Supabase: نفّذ `supabase/schema.sql` في SQL Editor، ثم اضبط Authentication:
+1. Supabase: نفّذ `supabase/schema.sql` في SQL Editor (أو `schema-fresh.sql` لحذف نسخة قديمة وإعادة البناء؛ يحذف البيانات). يتضمن صلاحيات `GRANT` الصريحة لأن Supabase لم تعد تمنحها تلقائياً للجداول الجديدة (خطأ 42501 إن غابت). تحقق بعدها من `/api/health`. ثم اضبط Authentication:
    - **URL Configuration**: Site URL = نطاق Vercel (رابط تأكيد البريد يعيد المستخدم إليه).
    - **Sign In / Providers → Email**: أبقِ Confirm email مفعّلاً.
    - **SMTP**: البريد الافتراضي محدود جداً (بضع رسائل في الساعة)؛ اربط مزوّد SMTP قبل التوزيع.
    - قالب رسالة **Reset Password** في Authentication → Emails: اتركه يستعمل `{{ .ConfirmationURL }}` (يعيد المستخدم إلى Site URL).
+   - **التأكيد والاستعادة برمز**: عدّل قالبي Confirm sign up وReset password كما في `supabase/email-templates.md` (يحتويان `{{ .Token }}` لا رابطاً). التطبيق يطلب الرمز في شاشة مخصصة، وتأكيد الحساب بالرمز يُدخل المستخدم مباشرة.
    - التسجيل ذاتي من التطبيق (`/api/auth/signup`). لحصره بأطباء بعينهم ضع `SIGNUP_CODE` ووزّع الرمز عليهم.
 2. انسخ `.env.example` إلى `.env` واملأه (أو ضع المتغيرات في Vercel). مفتاح `service_role` سري ولا يوضع في الواجهة.
 3. `npm install` ثم `npx vercel dev` محلياً أو `npx vercel --prod`.
@@ -29,6 +30,7 @@ tests/                32 اختباراً (التحقق، BLE، المسارات
 - كل بيانات طبيب معزولة بـ RLS (`owner_id = auth.uid()`)؛ الاستعلامات تمرّ بعميل يحمل رمز المستخدم نفسه.
 - القياس لا يُربط بمريض غيرك (سياسة `with check`)، والتقارير في حاوية خاصة بروابط مؤقتة (5 دقائق).
 - سجل تدقيق لكل دخول/كتابة/وصول لتقرير، وحذف مريض كاملاً (`DELETE /api/patients?id=`).
+- نافذة الحساب (أيقونة الرأس): تسجيل الخروج، وحذف الحساب نهائياً (يتطلب كلمة المرور وتأكيداً؛ يمسح PDF من التخزين ثم المستخدم وتتسلسل المحذوفات لباقي الجداول؛ سجل التدقيق يبقى بمعرّف فقط).
 - عند تبدّل الطبيب على الجهاز تُمسح البيانات المحلية، والخروج يمسحها.
 - ترويسات أمان وCSP في `vercel.json`.
 
@@ -40,3 +42,17 @@ tests/                32 اختباراً (التحقق، BLE، المسارات
 - سجل التدقيق best-effort: فشل كتابته يُسجَّل في logs ولا يوقف الطلب.
 - BLE والـ ECG غير مجرَّبين على عتاد حقيقي (اختُبر المحلل فقط)؛ رسم ECG للمعاينة وليس تشخيصياً.
 - لا واجهة لاختيار مريض سابق (البحث `GET /api/patients?q=` جاهز في الخادم)؛ المريض الحالي يُحفظ محلياً حتى "مريض جديد".
+
+## حد دوال Vercel
+خطة Hobby: 12 دالة كحدّ أقصى لكل نشر، وكل ملف مباشر في `api/` يُحسب دالة (ملفات `_lib/` لا تُحسب). لذلك دُمجت واجهات المصادقة السبع في `api/auth/[action].js`. أي واجهة جديدة تُضاف كمعالج داخل `_lib/` لا كملف جديد، ويحرس `tests/limits.test.js` الحد.
+
+## تطبيق الأندرويد (APK)
+غلاف Capacitor ببلوتوث أصلي يبنيه GitHub Actions في السحابة (بلا Android Studio). التفاصيل في `docs/ANDROID.md`. مصدر الاتصال الأصلي `lib/ble-native.js` ويُبنى إلى `lib/ble-native.bundle.js` بالأمر `npm run build:native-ble` (يحرسه اختبار).
+
+## ترقية قاعدة البيانات (مهم)
+أي مشروع أُنشئ بمخطط سابق: نفّذ `supabase/migrate-2.sql` في SQL Editor **قبل** نشر هذه النسخة (يضيف جدول `devices` وأعمدة `temp_site` و`sources` و`source` و`device_id` دون حذف بيانات). مشروع جديد يستعمل `schema.sql` الحالي. بدون الترقية تفشل مزامنة القياسات لأن الواجهة تُرسل الحقول الجديدة.
+
+## تحديث 1.1 (من مخطط العتاد)
+- **حرارة الجلد** لا تُصنَّف (ثرمستور الجلد ≠ حرارة الجسم)؛ **الإدخال اليدوي** للسكر (mg/dL أو g/L) ولحرارة الجسم من ميزان طبي، وتُعلَّم القيم اليدوية في الشاشة والتقرير والسجل والقاعدة.
+- بروتوكول BLE 1.1: قناة Status (بطارية، شحن، أقطاب، حركة، حالة الضغط)، أوامر الضغط المستقلة، SET_PATIENT: `docs/BLE-PROTOCOL.md`.
+- رفع مباشر عبر 4G بمفتاح لكل جهاز: `docs/DEVICE-4G.md`.

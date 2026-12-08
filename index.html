@@ -175,10 +175,10 @@
                         </div>
                         <div>
                             <div class="text-xs font-bold flex items-center gap-1.5">
-                                <span>ESP32-S3-Cardio</span>
+                                <span id="device-name">ESP32-S3-Cardio</span>
                                 <span id="device-badge" class="text-[10px] bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded-full" data-i18n="ready">جاهز</span>
                             </div>
-                            <p class="text-[10px] text-slate-400 font-mono mt-0.5">MAC: AC:12:34:56:78:90</p>
+                            <p id="device-info" class="text-[10px] text-slate-400 mt-0.5">—</p>
                         </div>
                     </div>
                     <button id="btn-connect" onclick="connectDevice()" class="bg-blue-600 hover:bg-blue-500 active:scale-95 text-white text-xs font-bold px-3.5 py-2 rounded-xl transition shadow">
@@ -236,7 +236,7 @@
                     <!-- 4. درجة الحرارة Température -->
                     <div class="bg-amber-50/80 border border-amber-100 p-3.5 rounded-2xl relative overflow-hidden">
                         <div class="flex items-center justify-between mb-1">
-                            <span class="text-xs font-bold text-amber-800" data-i18n="temp">الحرارة</span>
+                            <span id="lbl-temp" class="text-xs font-bold text-amber-800">الحرارة</span>
                             <i class="fa-solid fa-temperature-half text-amber-500 text-base"></i>
                         </div>
                         <div class="flex items-baseline gap-1 mt-1">
@@ -384,7 +384,7 @@
                                 <td class="p-2.5 text-end font-bold text-[11px]" id="rep-st-bp"></td>
                             </tr>
                             <tr>
-                                <td class="p-2.5 font-bold text-slate-700" data-i18n="temp">درجة الحرارة</td>
+                                <td class="p-2.5 font-bold text-slate-700" id="rep-lbl-temp">درجة الحرارة</td>
                                 <td class="p-2.5 text-center font-mono font-bold" id="rep-temp">--</td>
                                 <td class="p-2.5 text-end font-bold text-[11px]" id="rep-st-temp"></td>
                             </tr>

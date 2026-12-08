@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validateVitals, validatePatient, evaluateVitals, LABELS } from '../lib/validation.js';
+import { evaluateVitals as evalRaw } from '../lib/validation.js';
 
-const ev = (v) => evaluateVitals(validateVitals(v));
+const ev = (v) => evaluateVitals(validateVitals(v.temp != null && !v.temp_site ? { ...v, temp_site: 'core' } : v)); // الاختبارات القديمة تقصد حرارة الجسم
 const codes = (r) => Object.fromEntries(Object.entries(r.flags).map(([k, f]) => [k, f.code]));
 
 test('قيم طبيعية (بما فيها 120/80) تُصنَّف normal', () => {
@@ -60,4 +61,29 @@ test('التحقق من بيانات المريض', () => {
   assert.throws(() => validatePatient({ name: 'a', age: 200 }), /invalid_age/);
   assert.throws(() => validatePatient({ name: 'a', gender: 'X' }), /invalid_gender/);
   assert.throws(() => validatePatient({ name: 'a'.repeat(121) }), /invalid_name/);
+});
+
+test('حرارة الجلد (الافتراضي) لا تُصنَّف ولا تؤثر على الحالة العامة', () => {
+  // 33.8°C طبيعية للجلد، لكنها كانت ستُصنَّف "انخفاض حرارة حرج" لو عوملت كحرارة جسم
+  const v = validateVitals({ hr: 72, temp: 33.8 });
+  assert.equal(v.temp_site, 'skin');
+  const r = evaluateVitals(v);
+  assert.equal(r.flags.temp, undefined);
+  assert.equal(r.status, 'normal');
+  assert.equal(evaluateVitals(validateVitals({ temp: 29.9 + 0.2, temp_site: 'skin' })).status, 'normal'); // لا حرج حتى لقيمة منخفضة
+});
+
+test('حرارة الجسم (core) تُصنَّف: ميزان يدوي أو جهاز معايَر', () => {
+  assert.equal(evaluateVitals(validateVitals({ temp: 38.4, temp_site: 'core' })).flags.temp.code, 'fever');
+  assert.equal(evaluateVitals(validateVitals({ temp: 33.8, temp_site: 'core' })).flags.temp.code, 'hypothermia');
+  assert.throws(() => validateVitals({ temp: 37, temp_site: 'oral' }), /invalid_temp_site/);
+  assert.equal(validateVitals({ hr: 70 }).temp_site, null); // بلا حرارة بلا موضع
+});
+
+test('مصدر القيم: اليدوي فقط يُحفظ، ومفاتيح/قيم غريبة تُرفض', () => {
+  assert.deepEqual(validateVitals({ glucose: 95, sources: { glucose: 'manual' } }).sources, { glucose: 'manual' });
+  assert.deepEqual(validateVitals({ hr: 70, sources: { glucose: 'manual' } }).sources, {}); // قيمة غير موجودة
+  assert.deepEqual(validateVitals({ hr: 70, sources: { hr: 'device' } }).sources, {});
+  assert.deepEqual(validateVitals({ sys: 120, dia: 80, sources: { bp: 'manual' } }).sources, { bp: 'manual' });
+  for (const bad of [{ glucose: 'typed' }, { x: 'manual' }, 'manual', ['glucose']]) assert.throws(() => validateVitals({ glucose: 90, sources: bad }), /invalid_sources/);
 });
