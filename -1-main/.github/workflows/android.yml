@@ -1,0 +1,81 @@
+# يبني ملف APK للأندرويد في سحابة GitHub (لا حاجة لـ Android Studio) وينشره في Releases باسم android-latest.
+# التشغيل: تلقائي عند رفع ملفات التطبيق الأصلي، أو يدوياً: Actions ← android-apk ← Run workflow.
+name: android-apk
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - capacitor.config.json
+      - www/**
+      - assets/**
+      - native/**
+      - lib/ble-native.bundle.js
+      - package.json
+      - .github/workflows/android.yml
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }   # Capacitor 8 يتطلب JDK 21
+      # أندرويد SDK مثبَّت مسبقاً على جهاز GitHub. لا نستعمل android-actions/setup-android: تفشل بحزمة 'tools' المحذوفة.
+      # نكتفي بقبول التراخيص كي يستطيع Gradle تنزيل ما ينقص (مثل منصة android-36).
+      - name: قبول تراخيص أندرويد SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          SDKM=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          echo "sdkmanager: $SDKM"
+          yes | "$SDKM" --licenses >/dev/null || true
+          ls "$ANDROID_HOME/licenses"
+
+      - name: تثبيت الحزم
+        run: npm install --no-audit --no-fund
+
+      - name: توليد مشروع الأندرويد
+        run: npx cap add android
+
+      - name: الأيقونات (اختياري؛ إن فشلت تبقى الأيقونة الافتراضية)
+        continue-on-error: true
+        run: npx --yes @capacitor/assets generate --android --assetPath assets
+
+      - name: أيقونة متجهية وشاشة افتتاحية حادّة (بدل PNG الذي يتضبّب عند التكبير)
+        run: python3 native/apply-android-branding.py
+
+      - name: رقم الإصدار (يرتفع مع كل بناء كي يُثبَّت فوق السابق)
+        run: |
+          sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/; s/versionName \"1.0\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle
+          grep -n "versionCode\|versionName" android/app/build.gradle
+
+      - name: مفتاح توقيع ثابت (كي لا يتغير التوقيع بين البناءات)
+        run: |
+          mkdir -p ~/.android
+          cp native/debug.keystore ~/.android/debug.keystore
+
+      - name: بناء APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cardio-Station-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: نشر APK في Releases (رابط تنزيل مباشر من الهاتف)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk Cardio-Station.apk
+          gh release delete android-latest --yes --cleanup-tag 2>/dev/null || true
+          gh release create android-latest Cardio-Station.apk \
+            --title "Cardio-Station (Android APK)" \
+            --notes "بناء رقم ${{ github.run_number }} من الإيداع ${{ github.sha }}" \
+            --target ${{ github.sha }}
